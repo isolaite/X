@@ -75,7 +75,23 @@ class AccountManager:
             if connector.connect():
                 # Add connector to manager
                 connector_manager.add_connector(connector)
-                
+
+                # Create AccountListener to maintain connection and provide data access
+                # This does NOT run strategy logic - just keeps connection alive
+                from backend.account_listener import AccountListener
+                from backend.bot_bridge import register_bot
+
+                broker = connector.broker_adapter
+                listener = AccountListener(account_id, broker)
+
+                # Register listener in bot bridge (so endpoints can find it)
+                register_bot(account_id, listener)
+
+                # Start listener thread (keeps connection alive, no strategy)
+                listener.start()
+
+                self.logger.info(f"AccountListener started for {account_id} - connection alive, no strategy running")
+
                 # Update database to mark as connected but not trading
                 try:
                     with get_db_connection() as update_conn:
@@ -87,10 +103,10 @@ class AccountManager:
                             """, (account_id,))
                 except Exception as e:
                     self.logger.debug(f"Failed to update account status: {e}")
-                
+
                 return {
-                    "ok": True, 
-                    "message": f"Account {account_id} connected successfully for manual trading. Bot is not started.",
+                    "ok": True,
+                    "message": f"Account {account_id} connected successfully! Charts and manual trading are now available. Click START to begin automated trading.",
                     "connected": True,
                     "bot_running": False
                 }

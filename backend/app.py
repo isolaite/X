@@ -51,10 +51,12 @@ app.add_middleware(
 # Initialize connection pool and broker cache on startup
 @app.on_event("startup")
 async def startup_event():
-    """Initialize database connection pool on startup."""
-    from backend.db_pool import init_pool
+    """Initialize database connection pool and reconnect previously connected accounts on startup."""
+    from backend.db_pool import init_pool, get_db_connection
     from backend.broker_cache import get_broker_cache
-    
+    from backend.account_manager import AccountManager
+    from psycopg2.extras import RealDictCursor
+
     # Initialize database connection pool (optional - only if DB_PASSWORD is set)
     db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
     if db_password:
@@ -69,14 +71,53 @@ async def startup_event():
     else:
         logger.info("DB_PASSWORD not set - running without database. Some features will be unavailable.")
         logger.info("To enable database features, set DB_PASSWORD in your .env file.")
-    
+
     # Initialize broker cache
     cache_ttl = int(os.getenv("BROKER_CACHE_TTL", "300"))  # 5 minutes default
     max_cache = int(os.getenv("BROKER_CACHE_MAX", "100"))
     broker_cache = get_broker_cache()
     broker_cache.cache_ttl = cache_ttl
     broker_cache.max_cache_size = max_cache
-    
+
+    # Auto-reconnect previously connected accounts
+    if db_password:
+        try:
+            logger.info("Checking for previously connected accounts to auto-reconnect...")
+            with get_db_connection() as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    # Get all accounts that were connected (have credentials saved)
+                    cur.execute("""
+                        SELECT id, broker_type, mt5_login, ctrader_account_id
+                        FROM trade_control.accounts
+                        WHERE (broker_type = 'mt5' AND mt5_login IS NOT NULL)
+                           OR (broker_type = 'ctrader' AND ctrader_account_id IS NOT NULL)
+                        ORDER BY updated_at DESC
+                    """)
+                    accounts = cur.fetchall()
+
+                    if accounts:
+                        logger.info(f"Found {len(accounts)} previously connected accounts, reconnecting...")
+                        account_manager = AccountManager()
+
+                        for account in accounts:
+                            try:
+                                account_id = account['id']
+                                logger.info(f"Auto-reconnecting account: {account_id} ({account['broker_type']})")
+
+                                # Connect account for manual trading (creates AccountListener)
+                                result = account_manager.connect_account_for_manual_trading(account_id, None)
+
+                                if result and result.get('ok'):
+                                    logger.info(f"✅ Auto-reconnected account: {account_id}")
+                                else:
+                                    logger.warning(f"Failed to auto-reconnect account: {account_id}")
+                            except Exception as e:
+                                logger.warning(f"Error auto-reconnecting account {account.get('id')}: {e}")
+                    else:
+                        logger.info("No previously connected accounts found")
+        except Exception as e:
+            logger.warning(f"Could not auto-reconnect accounts: {e}")
+
     logger.info("Application startup complete")
 
 @app.on_event("shutdown")
@@ -814,21 +855,43 @@ class BotController:
             return []
     
     def start(self, account_id: str, user: Optional[str] = None):
-        """Start bot trading. Creates bot instance if it doesn't exist."""
+        """
+        Start bot trading with strategy logic.
+        If AccountListener exists, replace it with BotRunner that loads strategy.py
+        """
         import psycopg2
         from psycopg2.extras import RealDictCursor
         from core.mt5_adapter import MT5Adapter
         from core.ctrader_adapter import CTraderAdapter
         from backend.db_pool import get_db_connection
-        
-        # Check if bot already exists
-        bot = self.get_bot(account_id)
-        if bot:
-            if hasattr(bot, 'set_trading_enabled'):
-                bot.set_trading_enabled(True)
-            return {"ok": True, "message": "Bot started"}
-        
-        # Bot doesn't exist, create it from database
+        from backend.account_listener import AccountListener
+        from backend.bot_runner import BotRunner
+        from backend.bot_bridge import register_bot, get_bot as bridge_get_bot
+
+        # Check what's currently registered
+        existing = self.get_bot(account_id)
+
+        # If it's already a BotRunner with strategy, just enable trading
+        if existing and isinstance(existing, BotRunner):
+            if hasattr(existing, 'set_trading_enabled'):
+                existing.set_trading_enabled(True)
+            logger.info(f"BotRunner already exists for {account_id}, enabling trading")
+            return {"ok": True, "message": "Bot strategy activated"}
+
+        # If it's an AccountListener, we need to replace it with BotRunner
+        if existing and isinstance(existing, AccountListener):
+            logger.info(f"Replacing AccountListener with BotRunner for {account_id}")
+            # Stop the listener
+            existing.stop()
+            # Get the broker from the listener (reuse the connection)
+            broker = existing.broker_adapter
+            logger.info(f"Reusing broker connection from AccountListener for {account_id}")
+        else:
+            # No existing listener or bot - need to create broker connection from database
+            broker = None
+            logger.info(f"No AccountListener found for {account_id}, will create new broker connection")
+
+        # Get account data and create broker if needed
         try:
             db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
             if not db_password:
@@ -836,7 +899,7 @@ class BotController:
                     status_code=500,
                     detail="Database password not configured. Please set DB_PASSWORD or DB_PASS in your .env file."
                 )
-            
+
             with get_db_connection() as conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     cur.execute("""
@@ -847,67 +910,69 @@ class BotController:
                         WHERE id = %s
                     """, (account_id,))
                     acc_data = cur.fetchone()
-            
+
             if not acc_data:
                 raise HTTPException(status_code=404, detail="Account not found in database")
-            
-            # Create broker adapter based on account type
-            import logging
-            logger = logging.getLogger(f"Bot-{account_id}")
-            
-            if acc_data['broker_type'] == 'ctrader':
-                if not acc_data['ctrader_account_id'] or not acc_data['ctrader_password']:
-                    raise HTTPException(status_code=400, detail="cTrader credentials not configured")
-                
-                broker = CTraderAdapter(
-                    account_id=acc_data['ctrader_account_id'],
-                    password=acc_data['ctrader_password'],
-                    server=acc_data['ctrader_server'] or 'cTrader-Demo',
-                    logger=logger
-                )
-            elif acc_data['broker_type'] == 'mt5':
-                if not acc_data['mt5_login'] or not acc_data['mt5_password']:
-                    raise HTTPException(status_code=400, detail="MT5 credentials not configured")
-                
-                # Get MT5 path: use account-specific path, or try user's default, or None
-                mt5_path = acc_data['mt5_path']
-                if not mt5_path and user:
-                    # Try to get user's default MT5 path from settings
-                    try:
-                        from backend.db_auth import get_user_id
-                        user_id = get_user_id(user)
-                        if user_id:
-                            with get_db_connection() as settings_conn:
-                                with settings_conn.cursor(cursor_factory=RealDictCursor) as settings_cur:
-                                    settings_cur.execute("""
-                                        SELECT default_mt5_path 
-                                        FROM trade_control.users 
-                                        WHERE id = %s
-                                    """, (user_id,))
-                                    user_settings = settings_cur.fetchone()
-                                    if user_settings and user_settings.get('default_mt5_path'):
-                                        mt5_path = user_settings['default_mt5_path']
-                                        logger.info(f"Using user's default MT5 path: {mt5_path}")
-                    except Exception as e:
-                        logger.debug(f"Could not load user default MT5 path: {e}")
-                
-                broker = MT5Adapter(
-                    login=int(acc_data['mt5_login']),
-                    password=acc_data['mt5_password'],
-                    server=acc_data['mt5_server'] or 'ICMarkets-Demo',
-                    path=mt5_path or None,
-                    logger=logger
-                )
+
+            # Create broker adapter if we don't already have one from AccountListener
+            if not broker:
+                import logging
+                broker_logger = logging.getLogger(f"Bot-{account_id}")
+
+                if acc_data['broker_type'] == 'ctrader':
+                    if not acc_data['ctrader_account_id'] or not acc_data['ctrader_password']:
+                        raise HTTPException(status_code=400, detail="cTrader credentials not configured")
+
+                    broker = CTraderAdapter(
+                        account_id=acc_data['ctrader_account_id'],
+                        password=acc_data['ctrader_password'],
+                        server=acc_data['ctrader_server'] or 'cTrader-Demo',
+                        logger=broker_logger
+                    )
+                elif acc_data['broker_type'] == 'mt5':
+                    if not acc_data['mt5_login'] or not acc_data['mt5_password']:
+                        raise HTTPException(status_code=400, detail="MT5 credentials not configured")
+
+                    # Get MT5 path: use account-specific path, or try user's default, or None
+                    mt5_path = acc_data['mt5_path']
+                    if not mt5_path and user:
+                        # Try to get user's default MT5 path from settings
+                        try:
+                            from backend.db_auth import get_user_id
+                            user_id = get_user_id(user)
+                            if user_id:
+                                with get_db_connection() as settings_conn:
+                                    with settings_conn.cursor(cursor_factory=RealDictCursor) as settings_cur:
+                                        settings_cur.execute("""
+                                            SELECT default_mt5_path
+                                            FROM trade_control.users
+                                            WHERE id = %s
+                                        """, (user_id,))
+                                        user_settings = settings_cur.fetchone()
+                                        if user_settings and user_settings.get('default_mt5_path'):
+                                            mt5_path = user_settings['default_mt5_path']
+                                            broker_logger.info(f"Using user's default MT5 path: {mt5_path}")
+                        except Exception as e:
+                            broker_logger.debug(f"Could not load user default MT5 path: {e}")
+
+                    broker = MT5Adapter(
+                        login=int(acc_data['mt5_login']),
+                        password=acc_data['mt5_password'],
+                        server=acc_data['mt5_server'] or 'ICMarkets-Demo',
+                        path=mt5_path or None,
+                        logger=broker_logger
+                    )
+                else:
+                    raise HTTPException(status_code=400, detail=f"Unknown broker type: {acc_data['broker_type']}")
+
+                # Connect broker
+                if not broker.connect():
+                    raise HTTPException(status_code=500, detail="Failed to connect to broker")
+
+                logger.info(f"Created new broker connection for {account_id}")
             else:
-                raise HTTPException(status_code=400, detail=f"Unknown broker type: {acc_data['broker_type']}")
-            
-            # Connect broker
-            if not broker.connect():
-                raise HTTPException(status_code=500, detail="Failed to connect to broker")
-            
-            # Create bot runner with strategy logic
-            from backend.bot_runner import BotRunner
-            
+                logger.info(f"Reusing existing broker connection for {account_id}")
+
             # Get strategy path from database if available (optional column)
             strategy_path = None
             try:
@@ -915,10 +980,10 @@ class BotController:
                     with strategy_conn.cursor(cursor_factory=RealDictCursor) as cur:
                         # Check if strategy_path column exists first
                         cur.execute("""
-                            SELECT column_name 
-                            FROM information_schema.columns 
-                            WHERE table_schema = 'trade_control' 
-                            AND table_name = 'accounts' 
+                            SELECT column_name
+                            FROM information_schema.columns
+                            WHERE table_schema = 'trade_control'
+                            AND table_name = 'accounts'
                             AND column_name = 'strategy_path'
                         """)
                         if cur.fetchone():
@@ -932,20 +997,23 @@ class BotController:
                                 strategy_path = acc_data_strategy['strategy_path']
             except Exception as e:
                 logger.debug(f"Could not fetch strategy_path (column may not exist): {e}")
-            
+
+            # Create BotRunner with strategy logic (this will load and execute strategy.py)
             bot = BotRunner(account_id, broker, strategy_path)
-            
-            # Register bot in bridge
-            from backend.bot_bridge import register_bot, list_accounts as bridge_list_accounts
+
+            # Register bot in bridge (replaces AccountListener if it was there)
+            from backend.bot_bridge import list_accounts as bridge_list_accounts
             register_bot(account_id, bot)
-            logger.info(f"Registered bot '{account_id}' in bridge. Broker type: {type(broker).__name__}, has broker_adapter: {hasattr(bot, 'broker_adapter')}")
+            logger.info(f"Registered BotRunner '{account_id}' in bridge. Broker type: {type(broker).__name__}")
             logger.info(f"Currently registered accounts after registration: {bridge_list_accounts()}")
-            
-            # Start bot in background thread
+
+            # Start bot in background thread (this loads strategy and runs on_loop/on_tick)
             bot.start()
-            
-            # Enable trading
+
+            # Enable trading (strategy logic will now execute)
             bot.set_trading_enabled(True)
+
+            logger.info(f"✅ BotRunner started for {account_id} - strategy.py logic is now active")
             
             # Update database with account info
             try:
@@ -970,24 +1038,47 @@ class BotController:
             raise HTTPException(status_code=500, detail=f"Failed to start bot: {str(e)}")
     
     def stop(self, account_id: str):
-        """Stop bot trading."""
+        """
+        Stop bot trading strategy.
+        Replaces BotRunner with AccountListener to maintain connection without strategy.
+        """
+        from backend.account_listener import AccountListener
+        from backend.bot_runner import BotRunner
+        from backend.bot_bridge import register_bot
+
         bot = self.get_bot(account_id)
         if not bot:
             raise HTTPException(status_code=404, detail="Bot not running")
-        
-        # Disable trading
-        if hasattr(bot, 'set_trading_enabled'):
-            bot.set_trading_enabled(False)
-        
-        # Stop the bot runner
-        if hasattr(bot, 'stop'):
-            bot.stop()
-        
-        # Remove from registry
-        from backend.bot_bridge import get_bot, registry
-        if account_id in registry:
-            del registry[account_id]
-        
+
+        # If it's a BotRunner, stop it and replace with AccountListener
+        if isinstance(bot, BotRunner):
+            logger.info(f"Stopping BotRunner for {account_id} and replacing with AccountListener")
+
+            # Get the broker before stopping
+            broker = bot.broker_adapter
+
+            # Disable trading and stop the bot
+            if hasattr(bot, 'set_trading_enabled'):
+                bot.set_trading_enabled(False)
+            if hasattr(bot, 'stop'):
+                bot.stop()
+
+            # Create AccountListener to maintain connection without strategy
+            listener = AccountListener(account_id, broker)
+
+            # Register listener in bot bridge (replaces BotRunner)
+            register_bot(account_id, listener)
+
+            # Start listener thread (keeps connection alive, no strategy)
+            listener.start()
+
+            logger.info(f"✅ Replaced BotRunner with AccountListener for {account_id} - connection maintained, strategy stopped")
+        else:
+            # It's already an AccountListener or something else, just disable trading
+            logger.info(f"Stopping {type(bot).__name__} for {account_id}")
+            if hasattr(bot, 'set_trading_enabled'):
+                bot.set_trading_enabled(False)
+
         # Update database
         try:
             db_password = os.getenv("DB_PASSWORD", "")
@@ -1001,8 +1092,8 @@ class BotController:
                         """, (account_id,))
         except Exception as e:
             logger.warning(f"Failed to update database: {e}")
-        
-        return {"ok": True}
+
+        return {"ok": True, "message": "Bot strategy stopped. Account connection maintained for manual trading and charts."}
     
     def pause(self, account_id: str):
         """Pause bot trading."""
@@ -1376,10 +1467,11 @@ def api_connect_account(req: ConnectAccountRequest, user=Depends(authenticate)):
         account_manager = AccountManager()
         connection_result = account_manager.connect_account_for_manual_trading(req.account_id, user)
 
-        # Try to test the connection if credentials are provided (legacy code - now handled by account_manager)
+        # Use the connection result message
         connection_test_result = connection_result.get('message', None) if connection_result else None
 
-        # Skip the old connection test code since account_manager already connected
+        # SKIP the old connection test - it disconnects MT5 which breaks the AccountListener connection
+        # The account_manager already tested the connection above
         if False and req.broker_type == 'ctrader' and req.ctrader_account_id and req.ctrader_password:
             try:
                 from core.ctrader_adapter import CTraderAdapter
@@ -1420,8 +1512,9 @@ def api_connect_account(req: ConnectAccountRequest, user=Depends(authenticate)):
                         detail=f"cTrader authentication failed: {error_msg}"
                     )
                 connection_test_result = f"Connection test error: {error_msg}"
-        elif req.broker_type == 'mt5' and req.mt5_login and req.mt5_password:
-            # Test MT5 connection
+        elif False and req.broker_type == 'mt5' and req.mt5_login and req.mt5_password:
+            # SKIP MT5 connection test - it disconnects MT5 which breaks the AccountListener connection
+            # The account_manager already tested the connection above
             try:
                 from core.mt5_adapter import MT5Adapter
                 import logging
