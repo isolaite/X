@@ -388,9 +388,9 @@ function App() {
         </div>
       )}
 
-      {activeTab === 'Charts' && currentAccount && (
-        <ChartsView 
-          accountId={currentAccount.id} 
+      {activeTab === 'Charts' && (
+        <ChartsView
+          accountId={currentAccount?.id}
           onAddChart={(callback) => { addChartRef.current = callback }}
           onNavigateToTrade={() => setActiveTab('Trade')}
           onNavigateToQuotes={(tab) => setActiveTab(tab)}

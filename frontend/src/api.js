@@ -267,6 +267,26 @@ export const api = {
       throw error
     }
   },
+
+  // Public market data endpoints (no account required)
+  getPublicCandles: async (symbol = "XAUUSD", timeframe = "M1", count = 200) => {
+    try {
+      const params = new URLSearchParams({ timeframe, count: count.toString() })
+      return await request(`/api/public/market-data/${symbol}/candles?${params}`)
+    } catch (error) {
+      console.error("Get public candles error:", error)
+      throw error
+    }
+  },
+
+  getPublicTick: async (symbol = "XAUUSD") => {
+    try {
+      return await request(`/api/public/market-data/${symbol}/tick`)
+    } catch (error) {
+      console.error("Get public tick error:", error)
+      throw error
+    }
+  },
   
   // Trade history endpoints
   getTradeHistory: async (accountId, days = 30) => {

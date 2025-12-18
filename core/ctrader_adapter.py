@@ -256,12 +256,12 @@ class CTraderAdapter(BrokerAdapter):
                 time.sleep(0.5)
                 self._authenticate_account(access_token)
                 
-                # Wait for account auth response (up to 5 seconds)
+                # Wait for account auth response (up to 10 seconds)
                 import threading
                 if self._auth_event is None:
                     self._auth_event = threading.Event()
-                
-                if self._auth_event.wait(timeout=5.0):
+
+                if self._auth_event.wait(timeout=10.0):
                     self.logger.info("Account authentication successful")
                 else:
                     self.logger.warning("Account authentication response timeout - account info may not be available")

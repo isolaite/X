@@ -15,7 +15,7 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
 
   // Fetch historical candles and initialize chart
   useEffect(() => {
-    if (!accountId || !chartContainerRef.current) return
+    if (!chartContainerRef.current) return
 
     let isMounted = true
 
@@ -24,8 +24,26 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
         setIsLoading(true)
         setError(null)
 
-        // Fetch historical candles from broker
-        const candlesData = await api.getCandles(accountId, symbol, "M1", 200)
+        let candlesData = null
+
+        // Try to fetch from account if available, otherwise use public data
+        if (accountId) {
+          try {
+            candlesData = await api.getCandles(accountId, symbol, "M1", 200)
+          } catch (error) {
+            console.log('Account candles not available, trying public data:', error)
+          }
+        }
+
+        // If no account data, use public market data
+        if (!candlesData || !candlesData.candles || candlesData.candles.length === 0) {
+          try {
+            candlesData = await api.getPublicCandles(symbol, "M1", 200)
+            console.log('Using public market data for', symbol)
+          } catch (error) {
+            console.error('Public market data also failed:', error)
+          }
+        }
         
         if (!isMounted) return
 
@@ -89,13 +107,25 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
         seriesRef.current = candlestickSeries
 
         // Convert candles to chart format (time needs to be Unix timestamp)
-        const chartData = candles.map(candle => ({
-          time: candle.time, // Already Unix timestamp
-          open: candle.open,
-          high: candle.high,
-          low: candle.low,
-          close: candle.close,
-        }))
+        const chartData = candles.map(candle => {
+          // Handle different time formats
+          let timestamp
+          if (typeof candle.time === 'string') {
+            // ISO string format (e.g., "2025-12-18 09:27:00" or "2025-12-18T09:27:00")
+            timestamp = Math.floor(new Date(candle.time.replace(' ', 'T')).getTime() / 1000)
+          } else {
+            // Already a Unix timestamp
+            timestamp = candle.time
+          }
+
+          return {
+            time: timestamp,
+            open: candle.open,
+            high: candle.high,
+            low: candle.low,
+            close: candle.close,
+          }
+        })
 
         candlestickSeries.setData(chartData)
         setPriceData(chartData)
@@ -108,10 +138,15 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
 
         setIsLoading(false)
 
-        // Connect to WebSocket for live price updates
+        // Connect to WebSocket for live price updates (only if account is connected)
+        if (!accountId) {
+          console.log('No account connected - WebSocket updates disabled')
+          return
+        }
+
         const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8081"
         const wsUrl = API_URL.replace(/^http/, 'ws') + `/ws/${accountId}/prices`
-        
+
         try {
           const ws = new WebSocket(wsUrl)
           wsRef.current = ws

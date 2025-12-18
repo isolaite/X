@@ -2819,8 +2819,21 @@ def get_candles(account_id: str, symbol: str = "XAUUSD", timeframe: str = "M1", 
         
         if not broker:
             registered_accounts = controller.bridge_list_accounts()
-            logger.warning(f"No broker found for {original_account_id} - bot running: {bot is not None}, registered accounts: {registered_accounts}, USE_POOL: {USE_POOL}")
-            raise HTTPException(status_code=503, detail="Broker not connected. Please ensure the account is configured and credentials are correct.")
+            logger.warning(f"No broker found for {original_account_id} - bot running: {bot is not None if 'bot' in locals() else False}, registered accounts: {registered_accounts}, USE_POOL: {USE_POOL}")
+
+            # FALLBACK: Use public market data if no broker available
+            logger.info(f"No broker available for {original_account_id}, falling back to public market data")
+            from backend.market_data_service import get_market_data_service
+
+            service = get_market_data_service()
+            if not service.is_available():
+                raise HTTPException(status_code=503, detail="No broker connected and public market data not available. Install yfinance: pip install yfinance")
+
+            candles = service.get_candles(symbol, timeframe, count)
+            if not candles:
+                raise HTTPException(status_code=404, detail=f"No candle data available for {symbol}")
+
+            return {"candles": candles}
         
         # Try to use the broker - don't fail on is_connected() check, let the actual operation fail if needed
         logger.debug(f"Using broker for {account_id} to get candles")
@@ -3776,6 +3789,60 @@ def api_save_user_settings(request: UserSettingsRequest, user=Depends(authentica
     except Exception as e:
         logger.error(f"Error saving user settings: {e}")
         raise HTTPException(status_code=500, detail=f"Error saving user settings: {e}")
+
+
+@app.get("/api/public/market-data/{symbol}/tick")
+def get_public_tick(symbol: str):
+    """
+    Get current tick (latest price) for a symbol using free market data.
+    Works without requiring a trading account connection.
+    """
+    from backend.market_data_service import get_market_data_service
+
+    service = get_market_data_service()
+
+    if not service.is_available():
+        raise HTTPException(
+            status_code=503,
+            detail="Market data service not available. Install yfinance: pip install yfinance"
+        )
+
+    tick = service.get_tick(symbol)
+
+    if tick is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No tick data available for {symbol}"
+        )
+
+    return tick
+
+
+@app.get("/api/public/market-data/{symbol}/candles")
+def get_public_candles(symbol: str, timeframe: str = "M1", count: int = 200):
+    """
+    Get historical candles for a symbol using free market data.
+    Works without requiring a trading account connection.
+    """
+    from backend.market_data_service import get_market_data_service
+
+    service = get_market_data_service()
+
+    if not service.is_available():
+        raise HTTPException(
+            status_code=503,
+            detail="Market data service not available. Install yfinance: pip install yfinance"
+        )
+
+    candles = service.get_candles(symbol, timeframe, count)
+
+    if candles is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No candle data available for {symbol}"
+        )
+
+    return {"candles": candles}
 
 
 if __name__ == "__main__":
