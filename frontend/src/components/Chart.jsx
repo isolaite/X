@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createChart, ColorType } from 'lightweight-charts'
 import { api } from '../api'
+import LoadingSpinner from './LoadingSpinner'
+
+// Simple cache for candle data to speed up chart loading
+const candleCache = new Map()
+const CACHE_DURATION = 60000 // 1 minute
 
 function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false, onPriceUpdate }) {
   const chartContainerRef = useRef(null)
@@ -25,40 +30,63 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
         setError(null)
 
         let candlesData = null
+        const cacheKey = `${accountId || 'public'}_${symbol}_M1_200`
 
-        // Try to fetch from account if available, otherwise use public data
-        if (accountId) {
-          try {
-            candlesData = await api.getCandles(accountId, symbol, "M1", 200)
-          } catch (error) {
-            console.log('Account candles not available, trying public data:', error)
+        // Check cache first for faster loading
+        const cached = candleCache.get(cacheKey)
+        if (cached && (Date.now() - cached.timestamp < CACHE_DURATION)) {
+          console.log(`Using cached data for ${symbol}`)
+          candlesData = cached.data
+        } else {
+          // Try to fetch from account if available, otherwise use public data
+          if (accountId) {
+            try {
+              candlesData = await api.getCandles(accountId, symbol, "M1", 200)
+            } catch (error) {
+              console.log('Account candles not available, trying public data:', error)
+            }
+          }
+
+          // If no account data, use public market data
+          if (!candlesData || !candlesData.candles || candlesData.candles.length === 0) {
+            try {
+              candlesData = await api.getPublicCandles(symbol, "M1", 200)
+              console.log('Using public market data for', symbol)
+            } catch (error) {
+              console.error('Public market data also failed:', error)
+              // Set a user-friendly error message
+              if (!isMounted) return
+              setError(`Market data not available for ${symbol}. This symbol may not be supported by free data providers.`)
+              setIsLoading(false)
+              return
+            }
+          }
+
+          // Cache the result
+          if (candlesData && candlesData.candles && candlesData.candles.length > 0) {
+            candleCache.set(cacheKey, { data: candlesData, timestamp: Date.now() })
           }
         }
 
-        // If no account data, use public market data
-        if (!candlesData || !candlesData.candles || candlesData.candles.length === 0) {
-          try {
-            candlesData = await api.getPublicCandles(symbol, "M1", 200)
-            console.log('Using public market data for', symbol)
-          } catch (error) {
-            console.error('Public market data also failed:', error)
-          }
-        }
-        
         if (!isMounted) return
 
         const candles = candlesData.candles || []
-        
+
         if (candles.length === 0) {
-          setError("No historical data available")
+          setError(`No historical data available for ${symbol}. Try a different symbol or connect a trading account.`)
           setIsLoading(false)
           return
         }
 
     // Wait for container to have dimensions
       const container = chartContainerRef.current
-      const width = container.clientWidth || 800
-      const height = container.clientHeight || 400
+
+      // Enforce minimum dimensions to ensure axes are always visible
+      const MIN_WIDTH = 350
+      const MIN_HEIGHT = 250
+
+      const width = Math.max(container.clientWidth || 800, MIN_WIDTH)
+      const height = Math.max(container.clientHeight || 400, MIN_HEIGHT)
 
       if (width === 0 || height === 0) {
         setTimeout(initChart, 100)
@@ -71,7 +99,7 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
         chartRef.current = null
       }
 
-        // Create chart
+        // Create chart with better interaction options
         const chart = createChart(container, {
           layout: {
             background: { type: ColorType.Solid, color: '#121212' },
@@ -87,9 +115,37 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
             timeVisible: true,
             secondsVisible: false,
             borderColor: '#374151',
+            rightOffset: 12, // Add padding on the right to show latest candles
+            barSpacing: 6, // Space between bars
+            minBarSpacing: 0.5,
+            visible: true, // Ensure time axis is always visible
+            fixLeftEdge: false,
+            fixRightEdge: false,
           },
           rightPriceScale: {
             borderColor: '#374151',
+            scaleMargins: {
+              top: 0.1,
+              bottom: 0.1,
+            },
+            autoScale: true, // Auto-scale price axis to fit visible data
+            visible: true, // Ensure price axis is always visible
+            alignLabels: true,
+            borderVisible: true,
+          },
+          leftPriceScale: {
+            visible: false,
+          },
+          handleScroll: {
+            mouseWheel: true,
+            pressedMouseMove: true,
+            horzTouchDrag: true,
+            vertTouchDrag: true,
+          },
+          handleScale: {
+            axisPressedMouseMove: true,
+            mouseWheel: true,
+            pinch: true,
           },
         })
 
@@ -129,12 +185,51 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
 
         candlestickSeries.setData(chartData)
         setPriceData(chartData)
-        
+
         // Set current bar to last candle
         if (chartData.length > 0) {
           currentBarRef.current = { ...chartData[chartData.length - 1] }
           setLastPrice(chartData[chartData.length - 1].close)
         }
+
+        // Auto-focus on the latest data with proper visibility
+        // Use setTimeout to ensure the chart has fully rendered
+        setTimeout(() => {
+          if (chartRef.current && chartData.length > 0) {
+            // Fit content to show all data properly scaled
+            chart.timeScale().fitContent()
+
+            // Scroll to the right to show latest candles
+            // Negative value scrolls right (to show latest data)
+            chart.timeScale().scrollToPosition(-5, false)
+          }
+        }, 100)
+
+        // Add custom mouse wheel handler for faster zoom
+        const handleWheel = (event) => {
+          if (!chartRef.current) return
+
+          // Check if Ctrl key is pressed for zoom (standard behavior)
+          if (event.ctrlKey || event.metaKey) {
+            event.preventDefault()
+            const delta = -event.deltaY
+            const zoomSpeed = 0.02 // Increase for faster zoom
+
+            if (delta > 0) {
+              // Zoom in
+              chart.timeScale().applyOptions({
+                barSpacing: Math.min(50, (chart.timeScale().options().barSpacing || 6) * (1 + zoomSpeed))
+              })
+            } else {
+              // Zoom out
+              chart.timeScale().applyOptions({
+                barSpacing: Math.max(0.5, (chart.timeScale().options().barSpacing || 6) * (1 - zoomSpeed))
+              })
+            }
+          }
+        }
+
+        container.addEventListener('wheel', handleWheel, { passive: false })
 
         setIsLoading(false)
 
@@ -145,14 +240,14 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
         }
 
         const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8081"
-        const wsUrl = API_URL.replace(/^http/, 'ws') + `/ws/${accountId}/prices`
+        const wsUrl = API_URL.replace(/^http/, 'ws') + `/ws/${accountId}/prices?symbol=${encodeURIComponent(symbol)}`
 
         try {
           const ws = new WebSocket(wsUrl)
           wsRef.current = ws
 
           ws.onopen = () => {
-            console.log('WebSocket connected for live prices')
+            console.log(`WebSocket connected for live prices: ${symbol}`)
           }
 
           ws.onmessage = (event) => {
@@ -198,6 +293,11 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
                   currentBarRef.current = newBar
             seriesRef.current.update(newBar)
             setPriceData(prev => [...prev.slice(-199), newBar])
+
+            // Scroll to show the latest bar when new minute starts
+            if (chartRef.current) {
+              chartRef.current.timeScale().scrollToRealTime()
+            }
           } else {
             // Same minute - update current bar
                   currentBarRef.current = {
@@ -243,8 +343,13 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
         // Handle resize
         const handleResize = () => {
           if (chartContainerRef.current && chartRef.current) {
-            const width = chartContainerRef.current.clientWidth
-            const height = chartContainerRef.current.clientHeight
+            // Enforce minimum dimensions to ensure axes are always visible
+            const MIN_WIDTH = 350
+            const MIN_HEIGHT = 250
+
+            const width = Math.max(chartContainerRef.current.clientWidth, MIN_WIDTH)
+            const height = Math.max(chartContainerRef.current.clientHeight, MIN_HEIGHT)
+
             if (width > 0 && height > 0) {
               chartRef.current.applyOptions({
                 width: width,
@@ -267,6 +372,7 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
         // Cleanup function
         return () => {
           window.removeEventListener('resize', handleResize)
+          container.removeEventListener('wheel', handleWheel)
           resizeObserver.disconnect()
           if (wsRef.current) {
             wsRef.current.close()
@@ -321,11 +427,9 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
           position: 'absolute',
           top: '50%',
           left: '50%',
-          transform: 'translate(-50%, -50%)',
-          color: '#d1d5db',
-          fontSize: '14px'
+          transform: 'translate(-50%, -50%)'
         }}>
-          Loading chart data...
+          <LoadingSpinner size="medium" message={`Loading ${symbol}...`} />
         </div>
       )}
       {error && (
@@ -335,10 +439,15 @@ function Chart({ accountId, symbol = 'XAUUSD', currentPrice, fullscreen = false,
           left: '50%',
           transform: 'translate(-50%, -50%)',
           color: '#ef5350',
-          fontSize: '14px',
+          fontSize: '13px',
           textAlign: 'center',
-          padding: '20px'
+          padding: '20px',
+          maxWidth: '80%',
+          background: 'rgba(239, 83, 80, 0.1)',
+          borderRadius: '8px',
+          border: '1px solid rgba(239, 83, 80, 0.3)'
         }}>
+          <i className="fa-solid fa-exclamation-triangle" style={{ marginRight: '8px' }}></i>
           {error}
         </div>
       )}

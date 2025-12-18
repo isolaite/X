@@ -2097,10 +2097,19 @@ def api_reset_defaults(account_id: str, user=Depends(authenticate)):
 
 
 @app.websocket("/api/ws/{account_id}/prices")
-async def websocket_prices(websocket: WebSocket, account_id: str):
-    """WebSocket endpoint for real-time price updates. Works with both manually connected accounts and running bots."""
+async def websocket_prices(websocket: WebSocket, account_id: str, symbol: str = 'XAUUSD'):
+    """WebSocket endpoint for real-time price updates. Works with both manually connected accounts and running bots.
+
+    Query params:
+        symbol: Trading symbol to get prices for (default: XAUUSD)
+    """
     import asyncio
     await websocket.accept()
+
+    # Get symbol from query params if provided
+    query_symbol = websocket.query_params.get('symbol', symbol)
+    logger.info(f"WebSocket prices connection for {account_id}, symbol: {query_symbol}")
+
     try:
         # PRIORITY 1: Try to get broker from manually connected account (via connector_manager)
         from core.account_connector import connector_manager
@@ -2148,17 +2157,14 @@ async def websocket_prices(websocket: WebSocket, account_id: str):
             await websocket.send_json({"error": "Broker not connected. Please connect your account first."})
             await websocket.close()
             return
-        
-        # Get symbol from query params or use default
-        symbol = 'XAUUSD'  # Default, can be passed via query params
-        
+
         while True:
             try:
-                # Get current tick
-                tick = broker.get_tick(symbol)
+                # Get current tick for the requested symbol
+                tick = broker.get_tick(query_symbol)
                 if tick:
                     await websocket.send_json({
-                        "symbol": symbol,
+                        "symbol": query_symbol,
                         "bid": tick.bid,
                         "ask": tick.ask,
                         "last": tick.last,
@@ -2167,7 +2173,7 @@ async def websocket_prices(websocket: WebSocket, account_id: str):
                     })
                 await asyncio.sleep(1)  # Update every second
             except Exception as e:
-                logger.error(f"Error getting tick in WebSocket: {e}")
+                logger.error(f"Error getting tick for {query_symbol} in WebSocket: {e}")
                 await asyncio.sleep(5)  # Wait longer on error
     except Exception as e:
         logger.error(f"WebSocket error: {e}")

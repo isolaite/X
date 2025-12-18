@@ -344,12 +344,14 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
   }
 
   const toggleFullscreen = (id) => {
-    setCharts(prevCharts => {
-      const chart = prevCharts.find(c => c.id === id)
-      if (!chart) return prevCharts
-      
-      const wasFullscreen = chart.isFullscreen
-      if (wasFullscreen) {
+    // Use requestAnimationFrame for instant visual update
+    requestAnimationFrame(() => {
+      setCharts(prevCharts => {
+        const chart = prevCharts.find(c => c.id === id)
+        if (!chart) return prevCharts
+
+        const wasFullscreen = chart.isFullscreen
+        if (wasFullscreen) {
         // Minimizing - check if this chart came from Trade page
         if (chart.fromTradePage) {
           // Check if trade page symbol has changed
@@ -450,8 +452,8 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
           savedPosition = { ...chart.position }
         }
         
-        return prevCharts.map(c => 
-          c.id === id 
+        return prevCharts.map(c =>
+          c.id === id
             ? {
                 ...c,
                 isFullscreen: true,
@@ -460,6 +462,7 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
             : c
         )
       }
+      })
     })
   }
 
@@ -758,8 +761,8 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
     if (processingTradePageChart) return
     
     const updateFullscreenDimensions = () => {
-      // Small delay to ensure DOM has updated
-      setTimeout(() => {
+      // Use requestAnimationFrame for smooth, immediate updates
+      requestAnimationFrame(() => {
         // Check if a floating chart is fullscreen on Charts page - if so, minimize this chart
         const floatingFullscreen = document.querySelector('.floating-chart-wrapper.charts-page-fullscreen')
         if (floatingFullscreen) {
@@ -773,38 +776,51 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
           }
           return
         }
-        
+
         const fullscreenChart = document.querySelector('.chart-wrapper.fullscreen:not(.floating-chart-wrapper)')
         if (fullscreenChart) {
+          // Get header and messages elements
           const header = document.querySelector('.topbar')
           const messages = document.querySelector('.messages')
-          
-          // Get header position and height (thin version when fullscreen)
-          let headerHeight = 0
+
+          // Calculate available space
+          let topOffset = 0
+          let bottomOffset = 0
+
+          // Get header height
           if (header) {
-            // Add thin header class first
-            header.classList.add('thin-header')
-            // Force reflow to apply styles
-            void header.offsetHeight
             const headerRect = header.getBoundingClientRect()
-            headerHeight = headerRect.bottom
+            topOffset = headerRect.bottom
           }
-          
-          // Get messages tabs height (always 40px)
-          const messagesTabsHeight = 40
-          
-          // Check if messages popup is open
-          const messagesPopup = document.querySelector('.messages-popup-overlay')
-          const popupHeight = messagesPopup ? 350 : 0
-          
-          // Position right at the bottom of header and fill to top of messages
-          fullscreenChart.style.top = `${headerHeight}px`
-          fullscreenChart.style.left = '0px'
-          fullscreenChart.style.width = '100vw'
-          fullscreenChart.style.height = `calc(100vh - ${headerHeight}px - ${messagesTabsHeight}px - ${popupHeight}px)`
-          fullscreenChart.style.zIndex = '10000' // Fullscreen charts always on top
+
+          // Get messages height (tabs are always 40px)
+          if (messages) {
+            bottomOffset = 40 // Messages tabs height
+          }
+
+          // Use viewport width and calculate height based on available space
+          const viewportWidth = window.innerWidth
+          const availableHeight = window.innerHeight - topOffset - bottomOffset
+
+          // Apply fullscreen dimensions with setProperty to use !important
+          fullscreenChart.style.setProperty('position', 'fixed', 'important')
+          fullscreenChart.style.setProperty('top', `${topOffset}px`, 'important')
+          fullscreenChart.style.setProperty('left', '0', 'important')
+          fullscreenChart.style.setProperty('width', `${viewportWidth}px`, 'important')
+          fullscreenChart.style.setProperty('height', `${availableHeight}px`, 'important')
+          fullscreenChart.style.setProperty('z-index', '10000', 'important')
+          fullscreenChart.style.setProperty('margin', '0', 'important')
+          fullscreenChart.style.setProperty('padding', '0', 'important')
+          fullscreenChart.style.setProperty('border-radius', '0', 'important')
+
+          console.log(`Fullscreen chart dimensions: ${viewportWidth}x${availableHeight}, top: ${topOffset}px, bottom offset: ${bottomOffset}px`)
+
+          // Trigger a resize event to ensure the chart resizes properly
+          setTimeout(() => {
+            window.dispatchEvent(new Event('resize'))
+          }, 50)
         }
-      }, 10)
+      })
     }
 
     // Update dimensions when charts state changes (but not while processing trade page chart)
@@ -1617,7 +1633,7 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
             onContextMenu={(e) => handleContextMenu(e, chart.id)}
           >
             {!chart.isFullscreen && (
-              <div 
+              <div
                 className="chart-header"
                 onMouseDown={(e) => {
                   e.preventDefault()
@@ -1627,6 +1643,7 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                 style={{ cursor: 'move' }}
               >
                 <span className="chart-title">{String(chart.symbol || '')}</span>
+                {/* Buttons in header when NOT fullscreen */}
                 <div className="chart-controls">
                   <button
                     className="chart-btn"
@@ -1641,9 +1658,9 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                   <button
                     className="chart-btn"
                     onClick={() => toggleFullscreen(chart.id)}
-                    title={chart.isFullscreen ? 'Minimize' : 'Fullscreen'}
+                    title="Fullscreen"
                   >
-                    <i className={`fa-solid ${chart.isFullscreen ? 'fa-compress' : 'fa-expand'}`}></i>
+                    <i className="fa-solid fa-expand"></i>
                   </button>
                   <button
                     className="chart-btn chart-btn-close"
@@ -1661,6 +1678,7 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                       symbol={String(chart.symbol || 'XAUUSD')}
                       fullscreen={chart.isFullscreen}
                     />
+              {/* Overlay controls only when fullscreen */}
               {chart.isFullscreen && (
                 <div className="chart-overlay-controls">
                   <span className="chart-symbol-overlay">{String(chart.symbol || '')}</span>

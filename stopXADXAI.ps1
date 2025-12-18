@@ -19,21 +19,35 @@ if ($backendProcesses) {
 # Stop Frontend (node/npm)
 Write-Host ""
 Write-Host "[2/3] Stopping Frontend..." -ForegroundColor Yellow
+
+# Method 1: Kill process using port 5173
+try {
+    $port5173 = Get-NetTCPConnection -LocalPort 5173 -ErrorAction SilentlyContinue
+    if ($port5173) {
+        Write-Host "Stopping process using port 5173 (PID: $($port5173.OwningProcess))..." -ForegroundColor Gray
+        Stop-Process -Id $port5173.OwningProcess -Force -ErrorAction SilentlyContinue
+        Write-Host "Frontend stopped (port 5173 freed)" -ForegroundColor Green
+    } else {
+        Write-Host "No process using port 5173" -ForegroundColor Yellow
+    }
+} catch {
+    Write-Host "Could not check port 5173" -ForegroundColor Yellow
+}
+
+# Method 2: Kill any remaining node processes running vite
 $frontendProcesses = Get-Process -Name "node" -ErrorAction SilentlyContinue
 if ($frontendProcesses) {
-    # Try to find frontend processes more specifically
-    $scriptPath = Split-Path -Parent $MyInvocation.MyCommand.Path
-    $backendPath = Split-Path -Parent $scriptPath
-    $possibleFrontendPaths = @(
-        "C:\Lenovo X1\Programming\manipulai\frontend",
-        "C:\Lenovo X1\Programming\PRINCESS_LIVE\trade_control\frontend",
-        "C:\Lenovo X1\Programming\PRINCESS_LIVE\frontend"
-    )
-    # Stop node processes (be careful - this might stop other node processes too)
-    $frontendProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
-    Write-Host "Frontend stopped" -ForegroundColor Green
-} else {
-    Write-Host "Frontend process not found" -ForegroundColor Yellow
+    foreach ($proc in $frontendProcesses) {
+        try {
+            $cmdLine = (Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.Id)").CommandLine
+            if ($cmdLine -like "*vite*" -or $cmdLine -like "*npm*dev*") {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                Write-Host "Stopped additional frontend process (PID: $($proc.Id))" -ForegroundColor Green
+            }
+        } catch {
+            # Ignore errors
+        }
+    }
 }
 
 # Stop PgBouncer

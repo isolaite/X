@@ -11,7 +11,8 @@ if ($MyInvocation.MyCommand.Path) {
     # Fallback if path is not available
     $scriptPath = Split-Path -Parent $PSCommandPath
     if (-not $scriptPath) {
-        $scriptPath = "C:\Lenovo X1\Programming\manipulai\scripts"
+        # Use the Desktop XADXAI location as fallback
+        $scriptPath = "$env:USERPROFILE\OneDrive\Desktop\XADXAI"
     }
 }
 
@@ -426,32 +427,45 @@ Start-Process powershell -ArgumentList "-NoExit", "-Command", $backendCommand -W
 # 4. Start Frontend
 Write-Host ""
 Write-Host "[4/4] Starting Frontend..." -ForegroundColor Yellow
-# Try multiple possible frontend paths
-$possiblePaths = @(
-    "C:\Lenovo X1\Programming\manipulai\frontend",
-    "C:\Lenovo X1\Programming\PRINCESS_LIVE\trade_control\frontend",
-    "C:\Lenovo X1\Programming\PRINCESS_LIVE\frontend"
-)
-$frontendPath = $null
-foreach ($path in $possiblePaths) {
-    if (Test-Path $path) {
-        $frontendPath = $path
-        break
-    }
+# Frontend should be in the same directory as backend
+$frontendPath = Join-Path $backendPath "frontend"
+
+# If not found, try parent directory
+if (-not (Test-Path $frontendPath)) {
+    $parentPath = Split-Path -Parent $backendPath
+    $frontendPath = Join-Path $parentPath "frontend"
+}
+
+# Verify frontend path exists
+if (-not (Test-Path $frontendPath)) {
+    $frontendPath = $null
 }
 
 if ($frontendPath) {
     Write-Host "Frontend found at: $frontendPath" -ForegroundColor Cyan
+
+    # Kill any process using port 5173 before starting
+    Write-Host "Checking for processes using port 5173..." -ForegroundColor Gray
+    try {
+        $port5173 = Get-NetTCPConnection -LocalPort 5173 -ErrorAction SilentlyContinue
+        if ($port5173) {
+            Write-Host "Port 5173 is in use. Stopping existing process..." -ForegroundColor Yellow
+            Stop-Process -Id $port5173.OwningProcess -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            Write-Host "Port 5173 freed" -ForegroundColor Green
+        }
+    } catch {
+        # Port not in use, continue
+    }
+
     Write-Host "Frontend will be available at: http://localhost:5173" -ForegroundColor Cyan
     Write-Host "Opening frontend in new window..." -ForegroundColor Gray
     $frontendCommand = "cd '$frontendPath'; Write-Host 'Starting Frontend...' -ForegroundColor Green; npm run dev"
     Start-Process powershell -ArgumentList "-NoExit", "-Command", $frontendCommand
 } else {
-    Write-Host "Frontend not found in any of these locations:" -ForegroundColor Yellow
-    foreach ($path in $possiblePaths) {
-        Write-Host "  - $path" -ForegroundColor Gray
-    }
-    Write-Host "Please start frontend manually" -ForegroundColor Gray
+    Write-Host "Frontend not found at: $frontendPath" -ForegroundColor Yellow
+    Write-Host "Expected location: $(Join-Path $backendPath 'frontend')" -ForegroundColor Gray
+    Write-Host "Please start frontend manually or check the path" -ForegroundColor Gray
 }
 
 Write-Host ""
