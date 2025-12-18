@@ -1,0 +1,3691 @@
+"""
+Manipulai Backend - FastAPI application.
+Provides REST API for controlling trading bots and accessing broker data.
+"""
+import os
+import sys
+from pathlib import Path
+from typing import Optional, List, Any, Dict
+from fastapi import FastAPI, Depends, HTTPException, status, WebSocket
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from dotenv import load_dotenv
+
+# Add project root to path
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.append(str(ROOT))
+
+# Load .env file from backend directory first, then project root
+BACKEND_DIR = Path(__file__).resolve().parent
+load_dotenv(BACKEND_DIR / ".env")  # Try backend/.env first
+load_dotenv(ROOT / ".env")  # Then try root .env (overrides backend/.env if exists)
+
+# Setup logging
+import logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger("manipulai")
+
+app = FastAPI(title="Manipulai API", version="0.1.0")
+security = HTTPBasic()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:3000",
+        "https://app.manipulai.com",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["*"],
+)
+
+# Initialize connection pool and broker cache on startup
+@app.on_event("startup")
+async def startup_event():
+    """Initialize database connection pool on startup."""
+    from backend.db_pool import init_pool
+    from backend.broker_cache import get_broker_cache
+    
+    # Initialize database connection pool (optional - only if DB_PASSWORD is set)
+    db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+    if db_password:
+        try:
+            minconn = int(os.getenv("DB_POOL_MIN", "2"))
+            maxconn = int(os.getenv("DB_POOL_MAX", "20"))
+            init_pool(minconn=minconn, maxconn=maxconn)
+            logger.info("Database connection pool initialized")
+        except Exception as e:
+            logger.warning(f"Database connection failed (app will continue without database): {e}")
+            logger.info("Some features requiring database will be unavailable. Set DB_PASSWORD in .env to enable database features.")
+    else:
+        logger.info("DB_PASSWORD not set - running without database. Some features will be unavailable.")
+        logger.info("To enable database features, set DB_PASSWORD in your .env file.")
+    
+    # Initialize broker cache
+    cache_ttl = int(os.getenv("BROKER_CACHE_TTL", "300"))  # 5 minutes default
+    max_cache = int(os.getenv("BROKER_CACHE_MAX", "100"))
+    broker_cache = get_broker_cache()
+    broker_cache.cache_ttl = cache_ttl
+    broker_cache.max_cache_size = max_cache
+    
+    logger.info("Application startup complete")
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """Clean up resources on shutdown."""
+    from backend.db_pool import close_pool
+    from backend.broker_cache import get_broker_cache
+    
+    # Close broker cache connections
+    get_broker_cache().clear()
+    
+    # Close database connection pool
+    close_pool()
+    
+    logger.info("Application shutdown complete")
+
+
+def authenticate(credentials: HTTPBasicCredentials = Depends(security)):
+    """
+    Authenticate user against database.
+    Falls back to environment variables if database is unavailable.
+    """
+    from backend.db_auth import verify_password
+    
+    # Try database authentication first
+    db_auth_success = False
+    try:
+        if verify_password(credentials.username, credentials.password):
+            return credentials.username
+        db_auth_success = False
+    except Exception as e:
+        # If database auth fails, fall back to env vars for backward compatibility
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(f"Database authentication failed, falling back to env vars: {e}")
+        db_auth_success = False
+    
+    # Fall back to environment variables
+    USERNAME = os.getenv("MANIPULAI_USER", "admin")
+    PASSWORD = os.getenv("MANIPULAI_PASS", "changeme")
+    
+    if credentials.username == USERNAME and credentials.password == PASSWORD:
+        return credentials.username
+    
+    # Authentication failed
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid credentials",
+        headers={"WWW-Authenticate": "Basic"},
+    )
+
+
+# ---------- Models ----------
+
+class Account(BaseModel):
+    id: str
+    name: str
+    balance: float
+    equity: float
+    margin: float
+    margin_level: float
+    trading_enabled: bool
+    manual_pause: bool
+    broker_type: Optional[str] = 'ctrader'  # 'ctrader' or 'mt5'
+
+
+class Trade(BaseModel):
+    ticket: int
+    symbol: str
+    direction: str  # BUY/SELL
+    volume: float
+    price_open: float
+    price_current: float
+    profit: float
+    swap: float
+    sl: Optional[float]
+    tp: Optional[float]
+    silent: bool = False
+    magic: int
+
+
+class ForceTradeRequest(BaseModel):
+    account_id: str
+    direction: str  # BUY/SELL
+    volume: Optional[float] = None
+    silent: bool = False
+
+
+class ConfigUpdateRequest(BaseModel):
+    account_id: str
+    config_key: str
+    config_value: Any
+
+
+# ---------- Bot Controller ----------
+
+class BotController:
+    """Controller for managing bot instances."""
+    
+    def __init__(self):
+        from backend.bot_bridge import get_bot, list_accounts as bridge_list_accounts
+        self.get_bot = get_bot
+        self.bridge_list_accounts = bridge_list_accounts
+    
+    def _get_bot(self, account_id: str):
+        """Get bot instance by account ID."""
+        bot = self.get_bot(account_id)
+        if not bot:
+            raise HTTPException(status_code=404, detail="Account not found or not running")
+        return bot
+    
+    def get_broker_for_account(self, account_id: str):
+        """
+        Get broker connection for an account, regardless of whether bot is running.
+        This allows trading and data access without starting the bot.
+        Returns broker adapter or None if connection fails.
+        """
+        # PRIORITY 1: Try to get broker from manually connected account (via connector_manager)
+        from core.account_connector import connector_manager
+        broker = connector_manager.get_broker_for_account(account_id)
+        if broker:
+            logger.info(f"Got broker from connector_manager for {account_id} (manually connected account)")
+            return broker
+
+        # PRIORITY 2: Try to get broker from running bot
+        bot = self.get_bot(account_id)
+        if bot:
+            broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+            if broker and broker.is_connected():
+                logger.info(f"Got broker from running bot for {account_id}")
+                return broker
+
+        # PRIORITY 3: Bot not running and not manually connected - create connection from database (legacy fallback)
+        from backend.db_pool import get_db_connection
+        from backend.broker_cache import get_broker_cache
+        from psycopg2.extras import RealDictCursor
+        from core.mt5_adapter import MT5Adapter
+        from core.ctrader_adapter import CTraderAdapter
+        import logging
+        
+        try:
+            db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+            if not db_password:
+                logger.warning(f"Cannot get broker for {account_id}: Database not configured")
+                return None
+            
+            with get_db_connection() as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute("""
+                        SELECT broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                               mt5_login, mt5_password, mt5_server, mt5_path
+                        FROM trade_control.accounts
+                        WHERE id = %s
+                    """, (account_id,))
+                    acc_data = cur.fetchone()
+            
+            if not acc_data:
+                logger.warning(f"Account {account_id} not found in database")
+                return None
+            
+            broker_cache = get_broker_cache()
+            broker = None
+            
+            if acc_data['broker_type'] == 'mt5' and acc_data['mt5_login'] and acc_data['mt5_password']:
+                cache_key = "mt5_global"  # MT5 only supports one connection
+                
+                def create_broker():
+                    temp_logger = logging.getLogger(f"Broker-{account_id}")
+                    try:
+                        logger.info(f"Creating MT5Adapter for account {account_id}: login={acc_data['mt5_login']}, server={acc_data['mt5_server'] or 'ICMarkets-Demo'}, path={acc_data['mt5_path'] or 'auto-detect'}")
+                        adapter = MT5Adapter(
+                            login=int(acc_data['mt5_login']),
+                            password=acc_data['mt5_password'],
+                            server=acc_data['mt5_server'] or 'ICMarkets-Demo',
+                            path=acc_data['mt5_path'] or None,
+                            logger=temp_logger
+                        )
+                        logger.info(f"MT5Adapter created successfully for {account_id}")
+                        return adapter
+                    except Exception as e:
+                        logger.error(f"Failed to create MT5Adapter for {account_id}: {e}", exc_info=True)
+                        return None
+                
+                broker = broker_cache.get_or_create(cache_key, create_broker, account_id=account_id)
+                
+            elif acc_data['broker_type'] == 'ctrader' and acc_data['ctrader_account_id'] and acc_data['ctrader_password']:
+                cache_key = f"ctrader_{acc_data['ctrader_account_id']}_{acc_data['ctrader_server'] or 'cTrader-Demo'}"
+                
+                def create_broker():
+                    temp_logger = logging.getLogger(f"Broker-{account_id}")
+                    return CTraderAdapter(
+                        account_id=acc_data['ctrader_account_id'],
+                        password=acc_data['ctrader_password'],
+                        server=acc_data['ctrader_server'] or 'cTrader-Demo',
+                        logger=temp_logger
+                    )
+                
+                broker = broker_cache.get_or_create(cache_key, create_broker, account_id=account_id)
+                
+                # If connection failed, log more details
+                if not broker:
+                    logger.error(f"Failed to get broker connection for {account_id}. Check MT5 terminal is running and accessible.")
+                elif not broker.is_connected():
+                    logger.warning(f"Broker created for {account_id} but not connected. Connection may have failed.")
+            
+            return broker
+            
+        except Exception as e:
+            logger.error(f"Error getting broker for account {account_id}: {e}", exc_info=True)
+            return None
+    
+    def list_accounts(self, username: Optional[str] = None) -> List[Account]:
+        """List all accounts from database, filtered by user if provided."""
+        from backend.db_pool import get_db_connection
+        from backend.db_auth import get_user_id
+        from psycopg2.extras import RealDictCursor
+        
+        # Get user_id if username provided
+        user_id = None
+        if username:
+            user_id = get_user_id(username)
+        
+        # Get accounts from database
+        db_accounts = []
+        try:
+            db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+            if not db_password:
+                # If no password, skip database and only return running bots
+                logger.warning("DB_PASSWORD/DB_PASS not set, skipping database account loading")
+            else:
+                with get_db_connection() as conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        if user_id:
+                            # Filter by user_id
+                            cur.execute("""
+                                SELECT id, name, broker_type, trading_enabled, manual_pause,
+                                       last_balance, last_equity, ctrader_account_id, mt5_login
+                                FROM trade_control.accounts
+                                WHERE user_id = %s
+                                ORDER BY created_at DESC
+                            """, (user_id,))
+                        else:
+                            # Admin or no user filter - show all
+                            cur.execute("""
+                                SELECT id, name, broker_type, trading_enabled, manual_pause,
+                                       last_balance, last_equity, ctrader_account_id, mt5_login
+                                FROM trade_control.accounts
+                                ORDER BY created_at DESC
+                            """)
+                        db_accounts = cur.fetchall()
+        except Exception as e:
+            print(f"Error loading accounts from database: {e}")
+        
+        # Get running bot account IDs
+        running_account_ids = set(self.bridge_list_accounts())
+        
+        accounts = []
+        for db_acc in db_accounts:
+            acc_id = db_acc['id']
+            is_running = acc_id in running_account_ids
+            
+            # If running, get live status from bot
+            if is_running:
+                try:
+                    accounts.append(self.get_status(acc_id))
+                    continue
+                except Exception:
+                    pass  # Fall through to use DB data
+            
+            # Use database data for non-running accounts
+            # Use account name from database, or fall back to account ID
+            account_name = db_acc.get('name') or acc_id
+            # If name is still the account ID, try to use broker account identifier
+            if account_name == acc_id:
+                if db_acc.get('mt5_login'):
+                    account_name = f"MT5-{db_acc['mt5_login']}"
+                elif db_acc.get('ctrader_account_id'):
+                    account_name = f"cTrader-{db_acc['ctrader_account_id']}"
+            
+            accounts.append(Account(
+                id=acc_id,
+                name=account_name,
+                balance=float(db_acc['last_balance'] or 0),
+                equity=float(db_acc['last_equity'] or 0),
+                margin=0.0,
+                margin_level=0.0,
+                trading_enabled=db_acc['trading_enabled'] or False,
+                manual_pause=db_acc['manual_pause'] or False,
+                broker_type=db_acc.get('broker_type', 'ctrader')  # Include broker type
+            ))
+        
+        return accounts
+    
+    def get_status(self, account_id: str, username: Optional[str] = None) -> Account:
+        """
+        Get account status. Shows connection status and bot status separately.
+        Account can be connected for manual trading without bot running.
+        """
+        from backend.db_pool import get_db_connection
+        from backend.db_auth import get_user_id
+        from psycopg2.extras import RealDictCursor
+        from core.account_connector import connector_manager
+
+        # Get user_id if username provided
+        user_id = None
+        if username:
+            user_id = get_user_id(username)
+
+        # Check if account is manually connected (via connector_manager)
+        manually_connected_broker = connector_manager.get_broker_for_account(account_id)
+
+        # Check if bot is running
+        bot = self.get_bot(account_id)
+
+        # Try to get broker from bot if running
+        broker = None
+        if bot:
+            broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+
+        # If no broker from bot, use manually connected broker
+        if not broker and manually_connected_broker:
+            broker = manually_connected_broker
+            logger.info(f"Using manually connected broker for account status: {account_id}")
+
+        # If we have a broker (from bot or manual connection), get live account info
+        if broker and broker.is_connected():
+                try:
+                    account_info = broker.get_account_info()
+                    if account_info:
+                        # Bot status - only True if bot is actually running
+                        trading_enabled = getattr(bot, "trading_is_globally_enabled", False) if bot else False
+                        manual_pause = getattr(bot, "manual_pause_active", False) if bot else False
+                        
+                        # Update database with latest info
+                        try:
+                            db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+                            if db_password:
+                                with get_db_connection() as conn:
+                                    with conn.cursor() as cur:
+                                        cur.execute("""
+                                            UPDATE trade_control.accounts
+                                            SET last_balance = %s, last_equity = %s,
+                                                trading_enabled = %s, manual_pause = %s,
+                                                updated_at = now()
+                                            WHERE id = %s
+                                        """, (account_info.balance, account_info.equity, 
+                                              trading_enabled, manual_pause, account_id))
+                        except Exception as e:
+                            pass  # Don't fail if DB update fails
+                        
+                        # Get broker_type from database if available
+                        broker_type = 'ctrader'  # default
+                        try:
+                            db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+                            if db_password:
+                                with get_db_connection() as conn:
+                                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                                        cur.execute("""
+                                            SELECT broker_type FROM trade_control.accounts WHERE id = %s
+                                        """, (account_id,))
+                                        acc_row = cur.fetchone()
+                                        if acc_row:
+                                            broker_type = acc_row.get('broker_type', 'ctrader')
+                        except Exception:
+                            pass  # Use default if can't fetch
+                        
+                        # Get account name from database if available
+                        account_name = getattr(bot, "name", account_id)
+                        try:
+                            with get_db_connection() as name_conn:
+                                with name_conn.cursor(cursor_factory=RealDictCursor) as name_cur:
+                                    name_cur.execute("""
+                                        SELECT name FROM trade_control.accounts WHERE id = %s
+                                    """, (account_id,))
+                                    name_row = name_cur.fetchone()
+                                    if name_row and name_row.get('name'):
+                                        account_name = name_row['name']
+                        except Exception:
+                            pass  # Use bot name or account_id as fallback
+                        
+                        return Account(
+                            id=account_id,
+                            name=account_name,
+                            broker_type=broker_type,
+                            balance=account_info.balance,
+                            equity=account_info.equity,
+                            margin=account_info.margin,
+                            margin_level=account_info.margin_level,
+                            trading_enabled=trading_enabled,
+                            manual_pause=manual_pause
+                        )
+                except Exception as e:
+                    logger.warning(f"Failed to get account info from broker for {account_id}: {e}")
+        
+        # Bot not running - try to connect broker temporarily to get live account info
+        # But only if database values are stale (older than 60 seconds)
+        try:
+            from backend.db_pool import get_db_connection
+            from backend.broker_cache import get_broker_cache
+            from psycopg2.extras import RealDictCursor
+            from core.mt5_adapter import MT5Adapter
+            from core.ctrader_adapter import CTraderAdapter
+            from datetime import datetime, timezone
+            
+            db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+            if not db_password:
+                raise HTTPException(status_code=404, detail="Account not found or not running. Database not configured.")
+            
+            # Get account data from database
+            with get_db_connection() as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute("""
+                        SELECT id, name, broker_type, trading_enabled, manual_pause,
+                               last_balance, last_equity, updated_at,
+                               ctrader_account_id, ctrader_password, ctrader_server,
+                               mt5_login, mt5_password, mt5_server, mt5_path
+                        FROM trade_control.accounts
+                        WHERE id = %s
+                    """, (account_id,))
+                    acc_data = cur.fetchone()
+            
+            if not acc_data:
+                raise HTTPException(status_code=404, detail="Account not found in database")
+            
+            # Check if database values are fresh (updated within last 60 seconds)
+            # If so, skip broker connection attempt to reduce spam
+            should_try_connect = True
+            if acc_data.get('updated_at'):
+                try:
+                    updated_at = acc_data['updated_at']
+                    if isinstance(updated_at, str):
+                        updated_at = datetime.fromisoformat(updated_at.replace('Z', '+00:00'))
+                    if updated_at.tzinfo is None:
+                        updated_at = updated_at.replace(tzinfo=timezone.utc)
+                    
+                    now = datetime.now(timezone.utc)
+                    age_seconds = (now - updated_at).total_seconds()
+                    
+                    # Only try to connect if data is older than 60 seconds
+                    if age_seconds < 60:
+                        should_try_connect = False
+                        logger.debug(f"Account {account_id} data is fresh ({int(age_seconds)}s old), skipping broker connection")
+                except Exception as e:
+                    logger.debug(f"Could not check account data age: {e}")
+            
+            # Try to connect to broker to get live account info using helper
+            account_info = None
+            
+            if not should_try_connect:
+                # Skip connection attempt, use database values
+                logger.debug(f"Skipping broker connection for {account_id} - data is fresh")
+            else:
+                try:
+                    # Use helper to get broker connection
+                    broker = self.get_broker_for_account(account_id)
+                    if broker:
+                        try:
+                            account_info = broker.get_account_info()
+                            if account_info:
+                                logger.debug(f"Fetched account info: balance={account_info.balance}, equity={account_info.equity}")
+                        except Exception as e:
+                            logger.debug(f"Broker connection failed for {account_id}: {e}")
+                except Exception as e:
+                    # Log at debug level to reduce noise (expected for timeouts)
+                    logger.debug(f"Could not fetch live account info for {account_id}: {e}")
+            
+            # Use live account info if available, otherwise use database values
+            if account_info and account_info.balance > 0:
+                # Update database with live values
+                try:
+                    with get_db_connection() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute("""
+                                UPDATE trade_control.accounts
+                                SET last_balance = %s, last_equity = %s, updated_at = now()
+                                WHERE id = %s
+                            """, (account_info.balance, account_info.equity, account_id))
+                    logger.debug(f"Updated database with live account info for {account_id}")
+                except Exception as e:
+                    logger.debug(f"Failed to update database with account info: {e}")
+                
+                return Account(
+                    id=acc_data['id'],
+                    name=acc_data['name'] or acc_data['id'],
+                    balance=account_info.balance,
+                    equity=account_info.equity,
+                    margin=account_info.margin,
+                    margin_level=account_info.margin_level,
+                    trading_enabled=acc_data['trading_enabled'] or False,
+                    manual_pause=acc_data['manual_pause'] or False,
+                    broker_type=acc_data.get('broker_type', 'ctrader')
+                )
+            else:
+                if account_info is None:
+                    logger.debug(f"Could not fetch account info from broker for {account_id} - broker connection may have failed")
+                elif account_info.balance == 0:
+                    logger.warning(f"Account info returned balance=0 for {account_id} - this may be incorrect")
+            
+            # Fallback to database values
+            db_balance = float(acc_data['last_balance'] or 0)
+            db_equity = float(acc_data['last_equity'] or 0)
+            logger.info(f"Using database values for {account_id}: balance={db_balance}, equity={db_equity}")
+            
+            return Account(
+                id=acc_data['id'],
+                name=acc_data['name'] or acc_data['id'],
+                balance=db_balance,
+                equity=db_equity,
+                margin=0.0,
+                margin_level=0.0,
+                trading_enabled=acc_data['trading_enabled'] or False,
+                manual_pause=acc_data['manual_pause'] or False,
+                broker_type=acc_data.get('broker_type', 'ctrader')
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to get account status: {str(e)}")
+    
+    def list_trades(self, account_id: str) -> List[Trade]:
+        """List open trades for account. Works with or without bot running."""
+        import logging
+        logger = logging.getLogger(__name__)
+        
+        # Get broker connection (from bot if running, or directly from account)
+        bot = self.get_bot(account_id)
+        broker = None
+        silent_trades = set()
+        
+        if bot:
+            # Bot is running - get broker and silent trades from bot
+            broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+            silent_trades = getattr(bot, "silent_trades", set())
+        
+        # If no broker from bot, get connection directly
+        if not broker:
+            broker = self.get_broker_for_account(account_id)
+        
+        if not broker:
+            logger.warning(f"No broker connection available for {account_id}")
+            return []
+        
+        # Get positions from broker
+        try:
+            positions = broker.get_positions()
+            trades = []
+            for pos in positions:
+                direction = "BUY" if pos.type == 0 else "SELL"
+                trades.append(
+                    Trade(
+                        ticket=pos.ticket,
+                        symbol=pos.symbol,
+                        direction=direction,
+                        volume=pos.volume,
+                        price_open=pos.price_open,
+                        price_current=pos.price_current,
+                        profit=pos.profit,
+                        swap=pos.swap,
+                        sl=pos.sl if pos.sl > 0 else None,
+                        tp=pos.tp if pos.tp > 0 else None,
+                        silent=pos.ticket in silent_trades,
+                        magic=pos.magic
+                    )
+                )
+            return trades
+        except Exception as e:
+            logger.error(f"Error getting trades for {account_id}: {e}", exc_info=True)
+            return []
+        try:
+            import psycopg2
+            from psycopg2.extras import RealDictCursor
+            from core.mt5_adapter import MT5Adapter
+            from core.ctrader_adapter import CTraderAdapter
+            
+            db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+            if not db_password:
+                logger.warning(f"DB_PASSWORD/DB_PASS not set, cannot fetch trades for {account_id}")
+                return []
+            
+            from backend.db_pool import get_db_connection
+            from psycopg2.extras import RealDictCursor
+            
+            with get_db_connection() as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute("""
+                        SELECT broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                               mt5_login, mt5_password, mt5_server, mt5_path
+                        FROM trade_control.accounts
+                        WHERE id = %s
+                    """, (account_id,))
+                    acc_data = cur.fetchone()
+            
+            if not acc_data:
+                logger.warning(f"Account {account_id} not found in DB, cannot fetch trades.")
+                return []
+            
+            # Use broker cache to avoid connection spam
+            from backend.broker_cache import get_broker_cache
+            broker_cache = get_broker_cache()
+            broker = None
+            try:
+                if acc_data['broker_type'] == 'ctrader':
+                    if acc_data['ctrader_account_id'] and acc_data['ctrader_password']:
+                        cache_key = f"ctrader_{acc_data['ctrader_account_id']}_{acc_data['ctrader_server'] or 'cTrader-Demo'}"
+                        
+                        def create_broker():
+                            temp_logger = logging.getLogger(f"TempBroker-{account_id}")
+                            return CTraderAdapter(
+                                account_id=acc_data['ctrader_account_id'],
+                                password=acc_data['ctrader_password'],
+                                server=acc_data['ctrader_server'] or 'cTrader-Demo',
+                                logger=temp_logger
+                            )
+                        
+                        broker = broker_cache.get_or_create(
+                            cache_key,
+                            create_broker,
+                            account_id=acc_data['ctrader_account_id']
+                        )
+                        
+                        if broker:
+                            positions = broker.get_positions()
+                            trades = []
+                            for pos in positions:
+                                direction = "BUY" if pos.type == 0 else "SELL"
+                                trades.append(
+                                    Trade(
+                                        ticket=pos.ticket,
+                                        symbol=pos.symbol,
+                                        direction=direction,
+                                        volume=pos.volume,
+                                        price_open=pos.price_open,
+                                        price_current=pos.price_current,
+                                        profit=pos.profit,
+                                        swap=pos.swap,
+                                        sl=pos.sl if pos.sl > 0 else None,
+                                        tp=pos.tp if pos.tp > 0 else None,
+                                        silent=False,
+                                        magic=pos.magic
+                                    )
+                                )
+                            return trades
+                        return []
+                elif acc_data['broker_type'] == 'mt5':
+                    if acc_data['mt5_login'] and acc_data['mt5_password']:
+                        cache_key = "mt5_global"  # MT5 only supports one connection
+                        
+                        def create_broker():
+                            try:
+                                logger.info(f"Creating MT5Adapter for account {acc_data['id']} with login {acc_data['mt5_login']}")
+                                adapter = MT5Adapter(
+                                    login=int(acc_data['mt5_login']),
+                                    password=acc_data['mt5_password'],
+                                    server=acc_data['mt5_server'] or 'ICMarkets-Demo',
+                                    path=acc_data['mt5_path'] or None
+                                )
+                                logger.info(f"MT5Adapter created successfully: {adapter}")
+                                return adapter
+                            except Exception as e:
+                                logger.error(f"Failed to create MT5Adapter: {e}", exc_info=True)
+                                return None
+                        
+                        broker = broker_cache.get_or_create(cache_key, create_broker, account_id=account_id)
+                        if broker:
+                            try:
+                                positions = broker.get_positions()
+                                trades = []
+                                for pos in positions:
+                                    direction = "BUY" if pos.type == 0 else "SELL"
+                                    trades.append(
+                                        Trade(
+                                            ticket=pos.ticket,
+                                            symbol=pos.symbol,
+                                            direction=direction,
+                                            volume=pos.volume,
+                                            price_open=pos.price_open,
+                                            price_current=pos.price_current,
+                                            profit=pos.profit,
+                                            swap=pos.swap,
+                                            sl=pos.sl if pos.sl > 0 else None,
+                                            tp=pos.tp if pos.tp > 0 else None,
+                                            silent=False,
+                                            magic=pos.magic
+                                        )
+                                    )
+                                return trades
+                            except Exception as e:
+                                broker_cache.invalidate(cache_key)
+                                logger.debug(f"Failed to get positions from MT5 for {account_id}: {e}")
+                                return []
+                        return []
+                else:
+                    logger.debug(f"Unknown broker type: {acc_data['broker_type']}")
+                    return []
+            except Exception as e:
+                logger.error(f"Error creating broker connection for {account_id}: {e}", exc_info=True)
+                return []
+        except Exception as e:
+            logger.error(f"Could not fetch trades without bot running: {e}", exc_info=True)
+            return []
+        
+        # Bot is running - get trades from bot
+        broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+        
+        if not broker:
+            return []
+        
+        try:
+            positions = broker.get_positions()
+            silent_trades = getattr(bot, "silent_trades", set())
+            
+            trades = []
+            for pos in positions:
+                direction = "BUY" if pos.type == 0 else "SELL"
+                trades.append(
+                    Trade(
+                        ticket=pos.ticket,
+                        symbol=pos.symbol,
+                        direction=direction,
+                        volume=pos.volume,
+                        price_open=pos.price_open,
+                        price_current=pos.price_current,
+                        profit=pos.profit,
+                        swap=pos.swap,
+                        sl=pos.sl if pos.sl > 0 else None,
+                        tp=pos.tp if pos.tp > 0 else None,
+                        silent=pos.ticket in silent_trades,
+                        magic=pos.magic
+                    )
+                )
+            return trades
+        except Exception as e:
+            # If broker connection fails, return empty list instead of error
+            logger.warning(f"Error getting trades for {account_id}: {e}")
+            return []
+    
+    def start(self, account_id: str, user: Optional[str] = None):
+        """Start bot trading. Creates bot instance if it doesn't exist."""
+        import psycopg2
+        from psycopg2.extras import RealDictCursor
+        from core.mt5_adapter import MT5Adapter
+        from core.ctrader_adapter import CTraderAdapter
+        from backend.db_pool import get_db_connection
+        
+        # Check if bot already exists
+        bot = self.get_bot(account_id)
+        if bot:
+            if hasattr(bot, 'set_trading_enabled'):
+                bot.set_trading_enabled(True)
+            return {"ok": True, "message": "Bot started"}
+        
+        # Bot doesn't exist, create it from database
+        try:
+            db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+            if not db_password:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Database password not configured. Please set DB_PASSWORD or DB_PASS in your .env file."
+                )
+            
+            with get_db_connection() as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute("""
+                        SELECT broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                               ctrader_client_id, ctrader_client_secret,
+                               mt5_login, mt5_password, mt5_server, mt5_path
+                        FROM trade_control.accounts
+                        WHERE id = %s
+                    """, (account_id,))
+                    acc_data = cur.fetchone()
+            
+            if not acc_data:
+                raise HTTPException(status_code=404, detail="Account not found in database")
+            
+            # Create broker adapter based on account type
+            import logging
+            logger = logging.getLogger(f"Bot-{account_id}")
+            
+            if acc_data['broker_type'] == 'ctrader':
+                if not acc_data['ctrader_account_id'] or not acc_data['ctrader_password']:
+                    raise HTTPException(status_code=400, detail="cTrader credentials not configured")
+                
+                broker = CTraderAdapter(
+                    account_id=acc_data['ctrader_account_id'],
+                    password=acc_data['ctrader_password'],
+                    server=acc_data['ctrader_server'] or 'cTrader-Demo',
+                    logger=logger
+                )
+            elif acc_data['broker_type'] == 'mt5':
+                if not acc_data['mt5_login'] or not acc_data['mt5_password']:
+                    raise HTTPException(status_code=400, detail="MT5 credentials not configured")
+                
+                # Get MT5 path: use account-specific path, or try user's default, or None
+                mt5_path = acc_data['mt5_path']
+                if not mt5_path and user:
+                    # Try to get user's default MT5 path from settings
+                    try:
+                        from backend.db_auth import get_user_id
+                        user_id = get_user_id(user)
+                        if user_id:
+                            with get_db_connection() as settings_conn:
+                                with settings_conn.cursor(cursor_factory=RealDictCursor) as settings_cur:
+                                    settings_cur.execute("""
+                                        SELECT default_mt5_path 
+                                        FROM trade_control.users 
+                                        WHERE id = %s
+                                    """, (user_id,))
+                                    user_settings = settings_cur.fetchone()
+                                    if user_settings and user_settings.get('default_mt5_path'):
+                                        mt5_path = user_settings['default_mt5_path']
+                                        logger.info(f"Using user's default MT5 path: {mt5_path}")
+                    except Exception as e:
+                        logger.debug(f"Could not load user default MT5 path: {e}")
+                
+                broker = MT5Adapter(
+                    login=int(acc_data['mt5_login']),
+                    password=acc_data['mt5_password'],
+                    server=acc_data['mt5_server'] or 'ICMarkets-Demo',
+                    path=mt5_path or None,
+                    logger=logger
+                )
+            else:
+                raise HTTPException(status_code=400, detail=f"Unknown broker type: {acc_data['broker_type']}")
+            
+            # Connect broker
+            if not broker.connect():
+                raise HTTPException(status_code=500, detail="Failed to connect to broker")
+            
+            # Create bot runner with strategy logic
+            from backend.bot_runner import BotRunner
+            
+            # Get strategy path from database if available (optional column)
+            strategy_path = None
+            try:
+                with get_db_connection() as strategy_conn:
+                    with strategy_conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        # Check if strategy_path column exists first
+                        cur.execute("""
+                            SELECT column_name 
+                            FROM information_schema.columns 
+                            WHERE table_schema = 'trade_control' 
+                            AND table_name = 'accounts' 
+                            AND column_name = 'strategy_path'
+                        """)
+                        if cur.fetchone():
+                            # Column exists, try to get strategy_path
+                            cur.execute("""
+                                SELECT strategy_path FROM trade_control.accounts
+                                WHERE id = %s
+                            """, (account_id,))
+                            acc_data_strategy = cur.fetchone()
+                            if acc_data_strategy and acc_data_strategy.get('strategy_path'):
+                                strategy_path = acc_data_strategy['strategy_path']
+            except Exception as e:
+                logger.debug(f"Could not fetch strategy_path (column may not exist): {e}")
+            
+            bot = BotRunner(account_id, broker, strategy_path)
+            
+            # Register bot in bridge
+            from backend.bot_bridge import register_bot, list_accounts as bridge_list_accounts
+            register_bot(account_id, bot)
+            logger.info(f"Registered bot '{account_id}' in bridge. Broker type: {type(broker).__name__}, has broker_adapter: {hasattr(bot, 'broker_adapter')}")
+            logger.info(f"Currently registered accounts after registration: {bridge_list_accounts()}")
+            
+            # Start bot in background thread
+            bot.start()
+            
+            # Enable trading
+            bot.set_trading_enabled(True)
+            
+            # Update database with account info
+            try:
+                account_info = broker.get_account_info()
+                if account_info:
+                    with get_db_connection() as update_conn:
+                        with update_conn.cursor() as update_cur:
+                            update_cur.execute("""
+                                UPDATE trade_control.accounts
+                                SET last_balance = %s, last_equity = %s,
+                                    trading_enabled = true, updated_at = now()
+                                WHERE id = %s
+                            """, (account_info.balance, account_info.equity, account_id))
+            except Exception as e:
+                logger.debug(f"Failed to update account info in database: {e}")
+            
+            return {"ok": True, "message": "Bot created and started successfully"}
+            
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to start bot: {str(e)}")
+    
+    def stop(self, account_id: str):
+        """Stop bot trading."""
+        bot = self.get_bot(account_id)
+        if not bot:
+            raise HTTPException(status_code=404, detail="Bot not running")
+        
+        # Disable trading
+        if hasattr(bot, 'set_trading_enabled'):
+            bot.set_trading_enabled(False)
+        
+        # Stop the bot runner
+        if hasattr(bot, 'stop'):
+            bot.stop()
+        
+        # Remove from registry
+        from backend.bot_bridge import get_bot, registry
+        if account_id in registry:
+            del registry[account_id]
+        
+        # Update database
+        try:
+            db_password = os.getenv("DB_PASSWORD", "")
+            if db_password:
+                with get_db_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("""
+                            UPDATE trade_control.accounts
+                            SET trading_enabled = false, updated_at = now()
+                            WHERE id = %s
+                        """, (account_id,))
+        except Exception as e:
+            logger.warning(f"Failed to update database: {e}")
+        
+        return {"ok": True}
+    
+    def pause(self, account_id: str):
+        """Pause bot trading."""
+        bot = self.get_bot(account_id)
+        if not bot:
+            raise HTTPException(status_code=404, detail="Bot not running")
+        if hasattr(bot, 'set_manual_pause'):
+            bot.set_manual_pause(True)
+        return {"ok": True}
+    
+    def play(self, account_id: str):
+        """Resume bot trading."""
+        bot = self.get_bot(account_id)
+        if not bot:
+            raise HTTPException(status_code=404, detail="Bot not running")
+        if hasattr(bot, 'set_manual_pause'):
+            bot.set_manual_pause(False)
+        return {"ok": True}
+    
+    def force_trade(self, req: ForceTradeRequest):
+        """Force place a trade. Works with or without bot running."""
+        from core.broker_adapter import OrderDirection
+        
+        # Try to get broker from bot first, then from account connection
+        bot = self.get_bot(req.account_id)
+        broker = None
+        if bot:
+            broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+            # If bot has trigger_force_execution, use it (bot-specific logic)
+            if hasattr(bot, 'trigger_force_execution'):
+                bot.trigger_force_execution(req.direction, silent=req.silent)
+                return {"ok": True}
+        
+        # If no broker from bot, get connection directly
+        if not broker:
+            broker = self.get_broker_for_account(req.account_id)
+        
+        if not broker:
+            raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+        
+        # Place order directly via broker
+        direction = OrderDirection.BUY if req.direction.upper() == "BUY" else OrderDirection.SELL
+        volume = req.volume if req.volume else 0.01  # Default volume
+        
+        result = broker.place_order(
+            symbol="XAUUSD",  # Default symbol, could be made configurable
+            direction=direction,
+            volume=volume
+        )
+        
+        if result.success:
+            return {"ok": True, "ticket": result.ticket}
+        else:
+            raise HTTPException(status_code=500, detail=f"Trade failed: {result.error}")
+
+
+controller = BotController()
+
+
+# ---------- Routes ----------
+
+@app.get("/")
+def root():
+    return {"name": "Manipulai API", "version": "0.1.0", "status": "running"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+# ---------- Authentication Endpoints ----------
+
+# Add the new imports for manual trading
+from backend.manual_trading_routes import manual_trading_router
+from backend.public_market_data import public_market_router
+from core.market_data_service import MarketDataService
+
+# Include the new routers
+app.include_router(manual_trading_router, prefix="/manual", tags=["manual_trading"])
+app.include_router(public_market_router, prefix="/public")
+
+class RegisterRequest(BaseModel):
+    username: str
+    password: str
+    email: str
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+    two_factor_code: Optional[str] = None
+
+
+class Enable2FARequest(BaseModel):
+    code: str  # Verification code to confirm 2FA setup
+
+
+@app.post("/api/register")
+def register(req: RegisterRequest):
+    """Register a new user account."""
+    from backend.db_auth import create_user, get_user_info
+
+    # Validate input
+    if len(req.username) < 3:
+        raise HTTPException(status_code=400, detail="Username must be at least 3 characters")
+    if len(req.password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+    if not req.email or "@" not in req.email:
+        raise HTTPException(status_code=400, detail="Valid email address is required")
+
+    # Check if username already exists
+    if get_user_info(req.username):
+        raise HTTPException(status_code=400, detail="Username already exists")
+
+    # Create user
+    success, verification_token = create_user(
+        username=req.username,
+        password=req.password,
+        email=req.email,
+        is_admin=False
+    )
+
+    if not success:
+        raise HTTPException(status_code=400, detail="Failed to create user. Username may already exist.")
+
+    # Send verification email
+    from backend.email_service import get_email_service
+    email_service = get_email_service()
+    email_sent = email_service.send_verification_email(req.email, req.username, verification_token)
+
+    if email_sent:
+        return {
+            "ok": True,
+            "message": "Account created successfully. Please check your email for verification link."
+        }
+    else:
+        # If email service is disabled or fails, return token (for development)
+        return {
+            "ok": True,
+            "message": "Account created successfully. Email service is not configured. Use the verification token below.",
+            "verification_token": verification_token,  # Only returned if email fails
+            "email_sent": False
+        }
+
+
+@app.post("/api/verify-email")
+def verify_email(req: VerifyEmailRequest):
+    """Verify email address using verification token."""
+    from backend.db_auth import verify_email_token
+
+    success, username = verify_email_token(req.token)
+    if not success:
+        raise HTTPException(status_code=400, detail="Invalid or expired verification token")
+
+    return {
+        "ok": True,
+        "message": f"Email verified successfully for user: {username}"
+    }
+
+
+@app.post("/api/login")
+def login(req: LoginRequest):
+    """Login endpoint (returns success, 2FA required status)."""
+    from backend.db_auth import verify_password, get_user_info, verify_2fa_code
+
+    # Verify password
+    if not verify_password(req.username, req.password):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    # Get user info
+    user_info = get_user_info(req.username)
+    if not user_info:
+        raise HTTPException(status_code=401, detail="User not found")
+
+    # Check if email is verified (skip for admin)
+    if not user_info.get('is_admin') and not user_info.get('email_verified'):
+        raise HTTPException(
+            status_code=403,
+            detail="Please verify your email address before logging in. Check your email for the verification link."
+        )
+
+    # Check if 2FA is enabled
+    if user_info.get('two_factor_enabled'):
+        if not req.two_factor_code:
+            return {
+                "ok": True,
+                "two_factor_required": True,
+                "message": "Two-factor authentication required. Please provide your 2FA code."
+            }
+
+        # Verify 2FA code
+        if not verify_2fa_code(req.username, req.two_factor_code):
+            raise HTTPException(status_code=401, detail="Invalid 2FA code")
+
+    # Login successful
+    return {
+        "ok": True,
+        "two_factor_required": False,
+        "message": "Login successful",
+        "username": req.username,
+        "is_admin": user_info.get('is_admin', False)
+    }
+
+
+@app.post("/api/2fa/enable")
+def enable_2fa_endpoint(user=Depends(authenticate)):
+    """Generate 2FA secret and QR code."""
+    from backend.db_auth import generate_2fa_secret
+    import qrcode
+    import io
+    import base64
+
+    success, secret, provisioning_uri = generate_2fa_secret(user)
+    if not success:
+        raise HTTPException(status_code=500, detail="Failed to generate 2FA secret")
+
+    # Generate QR code
+    qr = qrcode.QRCode(version=1, box_size=10, border=5)
+    qr.add_data(provisioning_uri)
+    qr.make(fit=True)
+
+    img = qr.make_image(fill_color="black", back_color="white")
+    buffer = io.BytesIO()
+    img.save(buffer, format='PNG')
+    qr_code_base64 = base64.b64encode(buffer.getvalue()).decode()
+
+    return {
+        "ok": True,
+        "secret": secret,  # For manual entry
+        "qr_code": f"data:image/png;base64,{qr_code_base64}",
+        "provisioning_uri": provisioning_uri,
+        "message": "Scan the QR code with your authenticator app, then verify with a code to enable 2FA."
+    }
+
+
+@app.post("/api/2fa/verify")
+def verify_2fa_setup(req: Enable2FARequest, user=Depends(authenticate)):
+    """Verify 2FA code and enable 2FA for the user."""
+    from backend.db_auth import verify_2fa_code, enable_2fa
+
+    # Verify the code
+    if not verify_2fa_code(user, req.code):
+        raise HTTPException(status_code=400, detail="Invalid 2FA code")
+
+    # Enable 2FA
+    if not enable_2fa(user):
+        raise HTTPException(status_code=500, detail="Failed to enable 2FA")
+
+    return {
+        "ok": True,
+        "message": "Two-factor authentication enabled successfully"
+    }
+
+
+@app.post("/api/2fa/disable")
+def disable_2fa_endpoint(user=Depends(authenticate)):
+    """Disable 2FA for the current user."""
+    from backend.db_auth import disable_2fa
+
+    if not disable_2fa(user):
+        raise HTTPException(status_code=500, detail="Failed to disable 2FA")
+
+    return {
+        "ok": True,
+        "message": "Two-factor authentication disabled successfully"
+    }
+
+
+@app.get("/api/accounts", response_model=List[Account])
+def api_list_accounts(user=Depends(authenticate)):
+    return controller.list_accounts(user)
+
+
+class ConnectAccountRequest(BaseModel):
+    account_id: str
+    broker_type: str  # 'ctrader' or 'mt5'
+    # cTrader fields
+    ctrader_account_id: Optional[str] = None
+    ctrader_password: Optional[str] = None
+    ctrader_server: Optional[str] = None
+    ctrader_client_id: Optional[str] = None
+    ctrader_client_secret: Optional[str] = None
+    # MT5 fields
+    mt5_login: Optional[str] = None
+    mt5_password: Optional[str] = None
+    mt5_server: Optional[str] = None
+    mt5_path: Optional[str] = None
+
+
+# IMPORTANT: This route must come BEFORE /accounts/{account_id} to avoid route conflicts
+@app.post("/api/accounts/connect")
+def api_connect_account(req: ConnectAccountRequest, user=Depends(authenticate)):
+    """
+    Connect to an account and save credentials to database.
+    This connects the account for manual trading and charts WITHOUT starting the bot.
+    User must explicitly click START to begin automated trading.
+    """
+    from backend.db_pool import get_db_connection
+    from backend.db_auth import get_user_id
+    from backend.account_manager import AccountManager
+
+    try:
+        db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+        if not db_password:
+            raise HTTPException(
+                status_code=500,
+                detail="Database not configured. Account storage requires PostgreSQL. Please set DB_PASSWORD in your .env file. See docs/DATABASE_OPTIONAL.md for setup instructions."
+            )
+
+        # Get user_id for the logged-in user
+        user_id = get_user_id(user)
+        if not user_id:
+            raise HTTPException(status_code=401, detail="User not found")
+
+        # Save account credentials to database
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO trade_control.accounts (
+                        id, name, broker_type, user_id,
+                        ctrader_account_id, ctrader_password, ctrader_server,
+                        ctrader_client_id, ctrader_client_secret,
+                        mt5_login, mt5_password, mt5_server, mt5_path,
+                        trading_enabled, manual_pause
+                    ) VALUES (
+                        %s, %s, %s, %s,
+                        %s, %s, %s,
+                        %s, %s,
+                        %s, %s, %s, %s,
+                        false, false
+                    )
+                    ON CONFLICT (id) DO UPDATE SET
+                        name = EXCLUDED.name,
+                        broker_type = EXCLUDED.broker_type,
+                        user_id = EXCLUDED.user_id,
+                        -- Only update cTrader fields if they are provided (not NULL)
+                        ctrader_account_id = COALESCE(EXCLUDED.ctrader_account_id, trade_control.accounts.ctrader_account_id),
+                        ctrader_password = COALESCE(EXCLUDED.ctrader_password, trade_control.accounts.ctrader_password),
+                        ctrader_server = COALESCE(EXCLUDED.ctrader_server, trade_control.accounts.ctrader_server),
+                        ctrader_client_id = COALESCE(EXCLUDED.ctrader_client_id, trade_control.accounts.ctrader_client_id),
+                        ctrader_client_secret = COALESCE(EXCLUDED.ctrader_client_secret, trade_control.accounts.ctrader_client_secret),
+                        -- Only update MT5 fields if they are provided (not NULL)
+                        mt5_login = COALESCE(EXCLUDED.mt5_login, trade_control.accounts.mt5_login),
+                        mt5_password = COALESCE(EXCLUDED.mt5_password, trade_control.accounts.mt5_password),
+                        mt5_server = COALESCE(EXCLUDED.mt5_server, trade_control.accounts.mt5_server),
+                        mt5_path = COALESCE(EXCLUDED.mt5_path, trade_control.accounts.mt5_path),
+                        updated_at = now()
+            """, (
+                req.account_id,
+                req.account_id,  # Use account_id as name if not provided
+                req.broker_type,
+                user_id,  # Link to user
+                req.ctrader_account_id,
+                req.ctrader_password,
+                req.ctrader_server,
+                req.ctrader_client_id,
+                req.ctrader_client_secret,
+                req.mt5_login,
+                req.mt5_password,
+                req.mt5_server,
+                req.mt5_path
+            ))
+
+        # Now connect the account for manual trading (without starting bot)
+        # This allows immediate chart access and manual trading
+        account_manager = AccountManager()
+        connection_result = account_manager.connect_account_for_manual_trading(req.account_id, user)
+
+        # Try to test the connection if credentials are provided (legacy code - now handled by account_manager)
+        connection_test_result = connection_result.get('message', None) if connection_result else None
+
+        # Skip the old connection test code since account_manager already connected
+        if False and req.broker_type == 'ctrader' and req.ctrader_account_id and req.ctrader_password:
+            try:
+                from core.ctrader_adapter import CTraderAdapter
+                import logging
+                logger = logging.getLogger("ConnectionTest")
+                
+                # Create adapter and test connection
+                adapter = CTraderAdapter(
+                    account_id=req.ctrader_account_id,
+                    password=req.ctrader_password,
+                    server=req.ctrader_server or 'cTrader-Demo',
+                    logger=logger
+                )
+                
+                # Try to connect
+                try:
+                    if adapter.connect():
+                        connection_test_result = "Connection test successful! Credentials are valid."
+                        adapter.disconnect()
+                    else:
+                        connection_test_result = "Connection test failed - please verify your cTrader credentials"
+                except Exception as conn_error:
+                    # This will catch authentication errors from the adapter
+                    error_msg = str(conn_error)
+                    if "401" in error_msg or "unauthorized" in error_msg.lower() or "Invalid" in error_msg.lower() or "authentication" in error_msg.lower():
+                        raise HTTPException(
+                            status_code=401,
+                            detail=f"cTrader authentication failed: {error_msg}. Please check your account ID ({req.ctrader_account_id}), password, and server ({req.ctrader_server or 'cTrader-Demo'}) are correct."
+                        )
+                    raise
+            except HTTPException:
+                raise
+            except Exception as e:
+                error_msg = str(e)
+                if "401" in error_msg or "unauthorized" in error_msg.lower():
+                    raise HTTPException(
+                        status_code=401,
+                        detail=f"cTrader authentication failed: {error_msg}"
+                    )
+                connection_test_result = f"Connection test error: {error_msg}"
+        elif req.broker_type == 'mt5' and req.mt5_login and req.mt5_password:
+            # Test MT5 connection
+            try:
+                from core.mt5_adapter import MT5Adapter
+                import logging
+                logger = logging.getLogger("ConnectionTest")
+                
+                # Create adapter and test connection
+                logger.info(f"Creating MT5Adapter for connection test with login {req.mt5_login}")
+                adapter = MT5Adapter(
+                    login=int(req.mt5_login),
+                    password=req.mt5_password,
+                    server=req.mt5_server or 'ICMarkets-Demo',
+                    path=req.mt5_path or None
+                )
+                logger.info(f"MT5Adapter created for connection test: {adapter}")
+                
+                # Try to connect
+                try:
+                    if adapter.connect():
+                        account_info = adapter.get_account_info()
+                        if account_info:
+                            connection_test_result = f"Connection test successful! Connected to MT5 account {account_info.login} on {account_info.server}. Balance: ${account_info.balance:.2f}"
+                        else:
+                            connection_test_result = "Connection test successful! (Account info not available)"
+                        adapter.disconnect()
+                    else:
+                        connection_test_result = "Connection test failed - please verify your MT5 credentials and ensure MT5 terminal is running"
+                except Exception as conn_error:
+                    error_msg = str(conn_error)
+                    if "401" in error_msg or "unauthorized" in error_msg.lower() or "Invalid" in error_msg.lower() or "authentication" in error_msg.lower() or "login" in error_msg.lower():
+                        raise HTTPException(
+                            status_code=401,
+                            detail=f"MT5 authentication failed: {error_msg}. Please check your login ({req.mt5_login}), password, and server ({req.mt5_server or 'ICMarkets-Demo'}) are correct."
+                        )
+                    raise
+            except HTTPException:
+                raise
+            except Exception as e:
+                error_msg = str(e)
+                if "401" in error_msg or "unauthorized" in error_msg.lower() or "login" in error_msg.lower():
+                    raise HTTPException(
+                        status_code=401,
+                        detail=f"MT5 authentication failed: {error_msg}"
+                    )
+                connection_test_result = f"Connection test error: {error_msg}"
+        
+        # After successful connection, fetch and sync historical trades
+        try:
+            # Get adapter if we created one during connection test
+            broker_adapter = None
+            if req.broker_type == 'mt5' and req.mt5_login and req.mt5_password:
+                try:
+                    from core.mt5_adapter import MT5Adapter
+                    broker_adapter = MT5Adapter(
+                        login=int(req.mt5_login),
+                        password=req.mt5_password,
+                        server=req.mt5_server or 'ICMarkets-Demo',
+                        path=req.mt5_path or None
+                    )
+                    if broker_adapter.connect():
+                        sync_historical_trades(req.account_id, req.broker_type, broker_adapter)
+                        try:
+                            broker_adapter.disconnect()
+                        except:
+                            pass
+                except Exception as e:
+                    logger.debug(f"Could not sync MT5 historical trades: {e}")
+            elif req.broker_type == 'ctrader' and req.ctrader_account_id and req.ctrader_password:
+                try:
+                    from core.ctrader_adapter import CTraderAdapter
+                    import logging
+                    temp_logger = logging.getLogger("SyncBroker")
+                    broker_adapter = CTraderAdapter(
+                        account_id=req.ctrader_account_id,
+                        password=req.ctrader_password,
+                        server=req.ctrader_server or 'cTrader-Demo',
+                        logger=temp_logger
+                    )
+                    if broker_adapter.connect():
+                        sync_historical_trades(req.account_id, req.broker_type, broker_adapter)
+                        try:
+                            broker_adapter.disconnect()
+                        except:
+                            pass
+                except Exception as e:
+                    logger.debug(f"Could not sync cTrader historical trades: {e}")
+        except Exception as sync_error:
+            logger.warning(f"Failed to sync historical trades for {req.account_id}: {sync_error}")
+            # Don't fail the connection if sync fails
+
+        # Return success message indicating account is connected for manual trading
+        message = "Account connected successfully! "
+        if connection_test_result:
+            message += connection_test_result
+        else:
+            message += "You can now view live charts and trade manually. Click START to begin automated trading."
+
+        return {
+            "ok": True,
+            "message": message,
+            "connected": True,
+            "bot_running": False
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        error_msg = str(e)
+        if "password" in error_msg.lower() or "authentication" in error_msg.lower() or "fe_sendauth" in error_msg.lower():
+            raise HTTPException(
+                status_code=500,
+                detail="Database connection failed: Password not configured. Please create a .env file in the backend directory with: DB_PASSWORD=your_postgres_password"
+            )
+        raise HTTPException(status_code=500, detail=f"Failed to connect account: {error_msg}")
+
+
+def sync_historical_trades(account_id: str, broker_type: str, adapter):
+    """Fetch and save historical trades from broker when account connects."""
+    logger.info(f"Starting historical trade sync for account {account_id} (broker_type: {broker_type})")
+    try:
+        from backend.db_pool import get_db_connection, USE_POOL
+        from datetime import datetime, timedelta, timezone
+        
+        if not USE_POOL:
+            logger.warning(f"Database pool not available, skipping historical trade sync for {account_id}")
+            return
+        
+        if not adapter:
+            logger.warning(f"No broker adapter provided for historical trade sync for {account_id}")
+            return
+        
+        # Ensure adapter is connected
+        if not adapter.is_connected():
+            logger.info(f"Broker adapter not connected, attempting to connect for {account_id}")
+            if not adapter.connect():
+                logger.error(f"Failed to connect broker adapter for historical trade sync for {account_id}")
+                return
+            logger.info(f"Successfully connected broker adapter for {account_id}")
+        
+        # Fetch historical trades (last 90 days)
+        date_from = datetime.now(timezone.utc) - timedelta(days=90)
+        date_to = datetime.now(timezone.utc)
+        logger.info(f"Fetching historical trades from {date_from.date()} to {date_to.date()} for account {account_id}")
+        
+        historical_trades = []
+        
+        # Try to use adapter's get_deal_history method if available
+        if hasattr(adapter, 'get_deal_history'):
+            logger.info(f"Using adapter.get_deal_history() for {account_id}")
+            deals = adapter.get_deal_history(date_from, date_to)
+        elif hasattr(adapter, '_mt5') and adapter._mt5:
+            logger.info(f"Using direct MT5 API for {account_id}")
+            try:
+                import MetaTrader5 as mt5
+                # Get deals (closed positions)
+                deals = mt5.history_deals_get(date_from, date_to)
+                if deals:
+                    logger.info(f"Fetched {len(deals)} deals directly from MT5 for {account_id}")
+                else:
+                    error = mt5.last_error()
+                    logger.warning(f"MT5.history_deals_get() returned None for {account_id}. Error: {error}")
+                    deals = None
+            except Exception as e:
+                logger.error(f"Error calling MT5.history_deals_get() for {account_id}: {e}", exc_info=True)
+                deals = None
+        else:
+            logger.warning(f"Broker adapter for {account_id} does not support historical deal fetching")
+            deals = None
+        
+        if deals:
+            try:
+                # Group deals by position to reconstruct trades
+                position_deals = {}
+                for deal in deals:
+                    pos_id = deal.position_id
+                    if pos_id not in position_deals:
+                        position_deals[pos_id] = []
+                    position_deals[pos_id].append(deal)
+                
+                # Convert to trade format
+                for pos_id, deals_list in position_deals.items():
+                    if len(deals_list) >= 2:  # At least open and close
+                        open_deal = deals_list[0] if deals_list[0].entry == 0 else None
+                        close_deal = deals_list[-1] if deals_list[-1].entry == 1 else None
+                        
+                        if open_deal and close_deal:
+                            historical_trades.append({
+                                'ticket': pos_id,
+                                'symbol': open_deal.symbol,
+                                'direction': 'BUY' if open_deal.type == 0 else 'SELL',
+                                'volume': open_deal.volume,
+                                'price_open': open_deal.price,
+                                'price_close': close_deal.price,
+                                'profit': close_deal.profit,
+                                'open_time': datetime.fromtimestamp(open_deal.time, tz=timezone.utc),
+                                'close_time': datetime.fromtimestamp(close_deal.time, tz=timezone.utc)
+                            })
+            except Exception as e:
+                logger.error(f"Error processing MT5 historical deals for {account_id}: {e}", exc_info=True)
+        else:
+            logger.info(f"No deals found for account {account_id} in the last 90 days")
+        
+        # Save to database if we have trades
+        if historical_trades:
+            logger.info(f"Saving {len(historical_trades)} historical trades to database for account {account_id}")
+            try:
+                with get_db_connection() as conn:
+                    with conn.cursor() as cur:
+                        for trade in historical_trades:
+                            # Save to bot.trades table if it exists
+                            try:
+                                cur.execute("""
+                                    INSERT INTO bot.trades (
+                                        account_id, strategy_id, deal_ticket, symbol, trade_type,
+                                        open_time, open_price, volume,
+                                        close_time, close_price, profit,
+                                        created_at, updated_at
+                                    ) VALUES (
+                                        %s, %s, %s, %s, %s,
+                                        %s, %s, %s,
+                                        %s, %s, %s,
+                                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                                    )
+                                    ON CONFLICT (account_id, deal_ticket) DO UPDATE SET
+                                        close_time = EXCLUDED.close_time,
+                                        close_price = EXCLUDED.close_price,
+                                        profit = EXCLUDED.profit,
+                                        updated_at = CURRENT_TIMESTAMP
+                                """, (
+                                    account_id,
+                                    account_id,  # Use account_id as strategy_id
+                                    trade['ticket'],
+                                    trade['symbol'],
+                                    trade['direction'],
+                                    trade['open_time'],
+                                    trade['price_open'],
+                                    trade['volume'],
+                                    trade['close_time'],
+                                    trade['price_close'],
+                                    trade['profit']
+                                ))
+                            except Exception as e:
+                                # Table might not exist, skip
+                                logger.warning(f"Could not save trade {trade.get('ticket', 'unknown')} to bot.trades for {account_id}: {e}")
+                                pass
+                        conn.commit()
+                        logger.info(f"Successfully synced {len(historical_trades)} historical trades to database for account {account_id}")
+            except Exception as e:
+                logger.error(f"Error saving historical trades to database for {account_id}: {e}", exc_info=True)
+        else:
+            logger.info(f"No historical trades to save for account {account_id}")
+    except Exception as e:
+        logger.error(f"Error syncing historical trades for {account_id}: {e}", exc_info=True)
+
+
+@app.delete("/api/accounts/{account_id}")
+def api_delete_account(account_id: str, user=Depends(authenticate)):
+    """Delete/disconnect an account from the database."""
+    from backend.db_pool import get_db_connection
+    from backend.db_auth import get_user_id
+
+    try:
+        db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+        if not db_password:
+            raise HTTPException(
+                status_code=500,
+                detail="Database not configured. Account deletion requires PostgreSQL. Please set DB_PASSWORD in your .env file."
+            )
+
+        # Get user_id for the logged-in user
+        user_id = get_user_id(user)
+        if not user_id:
+            raise HTTPException(status_code=401, detail="User not found")
+
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                # Check if account exists and belongs to user (or user is admin)
+                cur.execute("""
+                    SELECT id, user_id FROM trade_control.accounts WHERE id = %s
+                """, (account_id,))
+                account = cur.fetchone()
+
+                if not account:
+                    raise HTTPException(status_code=404, detail="Account not found")
+
+                # Check if user owns the account or is admin
+                is_admin = user == "admin"  # Simple check - you may want to check is_admin flag from users table
+                account_user_id = account[1] if account[1] else None
+
+                if not is_admin and account_user_id != user_id:
+                    raise HTTPException(status_code=403, detail="You don't have permission to delete this account")
+
+                # Delete the account (CASCADE will handle related records)
+                cur.execute("""
+                    DELETE FROM trade_control.accounts WHERE id = %s
+                """, (account_id,))
+
+                if cur.rowcount == 0:
+                    raise HTTPException(status_code=404, detail="Account not found")
+
+        # Also remove from broker cache if it exists
+        try:
+            from backend.broker_cache import get_broker_cache
+            broker_cache = get_broker_cache()
+            # Invalidate any cached connections for this account
+            # We can't easily find the cache key, but connections will expire naturally
+            logger.info(f"Account {account_id} deleted. Cached broker connections will expire naturally.")
+        except Exception as e:
+            logger.debug(f"Could not clear broker cache for {account_id}: {e}")
+
+        return {
+            "ok": True,
+            "message": f"Account {account_id} has been disconnected and removed."
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        error_msg = str(e)
+        logger.error(f"Failed to delete account: {error_msg}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to delete account: {error_msg}")
+
+
+@app.get("/api/accounts/{account_id}", response_model=Account)
+def api_get_account(account_id: str, user=Depends(authenticate)):
+    """Get account details. Can be used to view account page."""
+    return controller.get_status(account_id, user)
+
+
+@app.get("/api/user/current-account")
+def api_get_current_account(user=Depends(authenticate)):
+    """Get the current user's primary account info for dropdown display."""
+    from backend.db_pool import get_db_connection
+    from backend.db_auth import get_user_id
+    from psycopg2.extras import RealDictCursor
+    
+    try:
+        user_id = get_user_id(user)
+        if not user_id:
+            raise HTTPException(status_code=404, detail="User not found")
+        
+        db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+        if not db_password:
+            raise HTTPException(status_code=500, detail="Database not configured")
+        
+        # Get user's first account (or most recently used)
+        with get_db_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    SELECT id, name, broker_type, trading_enabled, manual_pause,
+                           last_balance, last_equity, updated_at
+                    FROM trade_control.accounts
+                    WHERE user_id = %s
+                    ORDER BY updated_at DESC NULLS LAST, created_at DESC
+                    LIMIT 1
+                """, (user_id,))
+                account = cur.fetchone()
+        
+        if not account:
+            # No account found - return default
+            return {
+                "account_id": user,
+                "account_name": user,
+                "has_accounts": False
+            }
+        
+        # Check if bot is running
+        bot = controller.get_bot(account['id'])
+        is_running = bot is not None
+        
+        return {
+            "account_id": account['id'],
+            "account_name": account['name'] or account['id'],
+            "broker_type": account.get('broker_type', 'ctrader'),
+            "balance": float(account['last_balance'] or 0),
+            "equity": float(account['last_equity'] or 0),
+            "trading_enabled": account['trading_enabled'] or False,
+            "is_running": is_running,
+            "has_accounts": True
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting current account: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get current account: {str(e)}")
+
+
+@app.get("/api/accounts/{account_id}/trades", response_model=List[Trade])
+def api_get_trades(account_id: str, user=Depends(authenticate)):
+    return controller.list_trades(account_id)
+
+
+@app.post("/api/accounts/{account_id}/start")
+def api_start(account_id: str, user=Depends(authenticate)):
+    return controller.start(account_id, user=user)
+
+
+@app.post("/api/accounts/{account_id}/stop")
+def api_stop(account_id: str, user=Depends(authenticate)):
+    return controller.stop(account_id)
+
+
+@app.post("/api/accounts/{account_id}/pause")
+def api_pause(account_id: str, user=Depends(authenticate)):
+    return controller.pause(account_id)
+
+
+@app.post("/api/accounts/{account_id}/play")
+def api_play(account_id: str, user=Depends(authenticate)):
+    return controller.play(account_id)
+
+
+@app.post("/api/force_trade")
+def api_force_trade(req: ForceTradeRequest, user=Depends(authenticate)):
+    return controller.force_trade(req)
+
+
+@app.post("/api/accounts/{account_id}/close_all")
+def api_close_all(account_id: str, user=Depends(authenticate)):
+    """Close all positions. Works with or without bot running."""
+    # Try to get broker from manually connected account or running bot
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please connect your account first.")
+    closed = broker.close_all_positions()
+    return {"ok": True, "closed": closed}
+
+
+@app.post("/api/accounts/{account_id}/close_buys")
+def api_close_buys(account_id: str, user=Depends(authenticate)):
+    """Close all buy positions. Works with or without bot running."""
+    # Try to get broker from bot first, then from account connection
+    bot = controller.get_bot(account_id)
+    broker = None
+    if bot:
+        broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+
+    # If no broker from bot, get connection directly
+    if not broker:
+        broker = controller.get_broker_for_account(account_id)
+
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    positions = broker.get_positions()
+    buy_positions = [p for p in positions if p.type == 0]
+    closed = 0
+    for pos in buy_positions:
+        if broker.close_position(pos.ticket):
+            closed += 1
+    return {"ok": True, "closed": closed}
+
+
+@app.post("/api/accounts/{account_id}/close_sells")
+def api_close_sells(account_id: str, user=Depends(authenticate)):
+    """Close all sell positions. Works with or without bot running."""
+    # Try to get broker from bot first, then from account connection
+    bot = controller.get_bot(account_id)
+    broker = None
+    if bot:
+        broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+
+    # If no broker from bot, get connection directly
+    if not broker:
+        broker = controller.get_broker_for_account(account_id)
+
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    positions = broker.get_positions()
+    sell_positions = [p for p in positions if p.type == 1]
+    closed = 0
+    for pos in sell_positions:
+        if broker.close_position(pos.ticket):
+            closed += 1
+    return {"ok": True, "closed": closed}
+
+
+@app.post("/api/accounts/{account_id}/buy")
+def api_buy(account_id: str, user=Depends(authenticate)):
+    """Place a buy order. Works with or without bot running."""
+    # Try to get broker from bot first, then from account connection
+    bot = controller.get_bot(account_id)
+    broker = None
+    if bot:
+        broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+
+    # If no broker from bot, get connection directly
+    if not broker:
+        broker = controller.get_broker_for_account(account_id)
+
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+
+    # Get symbol and volume from bot or use defaults
+    symbol = getattr(bot, 'symbol', 'XAUUSD') if bot else 'XAUUSD'
+    volume = getattr(bot, 'default_volume', 0.01) if bot else 0.01
+
+    from core.broker_adapter import OrderDirection
+
+    result = broker.place_order(
+        symbol=symbol,
+        direction=OrderDirection.BUY,
+        volume=volume,
+        sl=None,
+        tp=None
+    )
+    return {"ok": True, "ticket": result.ticket if result else None}
+
+
+@app.post("/api/accounts/{account_id}/sell")
+def api_sell(account_id: str, user=Depends(authenticate)):
+    """Place a sell order. Works with or without bot running."""
+    # Try to get broker from bot first, then from account connection
+    bot = controller.get_bot(account_id)
+    broker = None
+    if bot:
+        broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+
+    # If no broker from bot, get connection directly
+    if not broker:
+        broker = controller.get_broker_for_account(account_id)
+
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+
+    # Get symbol and volume from bot or use defaults
+    symbol = getattr(bot, 'symbol', 'XAUUSD') if bot else 'XAUUSD'
+    volume = getattr(bot, 'default_volume', 0.01) if bot else 0.01
+
+    from core.broker_adapter import OrderDirection
+
+    result = broker.place_order(
+        symbol=symbol,
+        direction=OrderDirection.SELL,
+        volume=volume,
+        sl=None,
+        tp=None
+    )
+    return {"ok": True, "ticket": result.ticket if result else None}
+
+
+@app.post("/api/accounts/{account_id}/quick_recovery")
+def api_quick_recovery(account_id: str, user=Depends(authenticate)):
+    """Trigger quick recovery."""
+    bot = controller.get_bot(account_id)
+    if not bot:
+        raise HTTPException(status_code=404, detail="Bot not running. Start the bot first.")
+    if hasattr(bot, 'trigger_quick_recovery'):
+        bot.trigger_quick_recovery()
+    return {"ok": True, "message": "Quick recovery triggered"}
+
+
+@app.post("/api/accounts/{account_id}/ignore_recovery")
+def api_ignore_recovery(account_id: str, user=Depends(authenticate)):
+    """Ignore recovery."""
+    bot = controller.get_bot(account_id)
+    if not bot:
+        raise HTTPException(status_code=404, detail="Bot not running. Start the bot first.")
+    if hasattr(bot, 'ignore_recovery'):
+        bot.ignore_recovery()
+    return {"ok": True, "message": "Recovery ignored"}
+
+
+@app.post("/api/accounts/{account_id}/silent_toggle")
+def api_silent_toggle(account_id: str, user=Depends(authenticate)):
+    """Toggle silent mode."""
+    bot = controller.get_bot(account_id)
+    if not bot:
+        raise HTTPException(status_code=404, detail="Bot not running. Start the bot first.")
+    if hasattr(bot, 'toggle_silent_mode'):
+        bot.toggle_silent_mode()
+    return {"ok": True, "message": "Silent mode toggled"}
+
+
+@app.post("/api/accounts/{account_id}/reset_defaults")
+def api_reset_defaults(account_id: str, user=Depends(authenticate)):
+    """Reset all settings to defaults."""
+    bot = controller.get_bot(account_id)
+    if not bot:
+        raise HTTPException(status_code=404, detail="Bot not running. Start the bot first.")
+    if hasattr(bot, 'reset_to_defaults'):
+        bot.reset_to_defaults()
+    return {"ok": True, "message": "Settings reset to defaults"}
+
+
+@app.websocket("/api/ws/{account_id}/prices")
+async def websocket_prices(websocket: WebSocket, account_id: str):
+    """WebSocket endpoint for real-time price updates. Works with both manually connected accounts and running bots."""
+    import asyncio
+    await websocket.accept()
+    try:
+        # PRIORITY 1: Try to get broker from manually connected account (via connector_manager)
+        from core.account_connector import connector_manager
+        broker = connector_manager.get_broker_for_account(account_id)
+        if broker:
+            logger.info(f"WebSocket: Got broker from connector_manager for {account_id} (manually connected account)")
+
+        # PRIORITY 2: Try to get broker from running bot
+        if not broker:
+            bot = controller._get_bot(account_id)
+            broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+            if broker:
+                logger.info(f"WebSocket: Got broker from running bot for {account_id}")
+
+        # PRIORITY 3: Try to get broker from cache if bot not running
+        if not broker:
+            from backend.broker_cache import get_broker_cache
+            broker_cache = get_broker_cache()
+
+            # Get account data to determine broker type
+            from backend.db_pool import get_db_connection
+            from psycopg2.extras import RealDictCursor
+
+            try:
+                with get_db_connection() as conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        cur.execute("""
+                            SELECT broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                                   mt5_login, mt5_password, mt5_server, mt5_path
+                            FROM trade_control.accounts WHERE id = %s
+                        """, (account_id,))
+                        acc_data = cur.fetchone()
+
+                        if acc_data:
+                            if acc_data['broker_type'] == 'mt5' and acc_data['mt5_login']:
+                                cache_key = "mt5_global"  # MT5 only supports one connection
+                                broker = broker_cache.get(cache_key)
+                            elif acc_data['broker_type'] == 'ctrader' and acc_data['ctrader_account_id']:
+                                cache_key = f"ctrader_{acc_data['ctrader_account_id']}_{acc_data['ctrader_server'] or 'cTrader-Demo'}"
+                                broker = broker_cache.get(cache_key)
+            except Exception as e:
+                logger.debug(f"Could not get broker from cache: {e}")
+
+        if not broker or not broker.is_connected():
+            await websocket.send_json({"error": "Broker not connected. Please connect your account first."})
+            await websocket.close()
+            return
+        
+        # Get symbol from query params or use default
+        symbol = 'XAUUSD'  # Default, can be passed via query params
+        
+        while True:
+            try:
+                # Get current tick
+                tick = broker.get_tick(symbol)
+                if tick:
+                    await websocket.send_json({
+                        "symbol": symbol,
+                        "bid": tick.bid,
+                        "ask": tick.ask,
+                        "last": tick.last,
+                        "time": tick.time,
+                        "volume": tick.volume
+                    })
+                await asyncio.sleep(1)  # Update every second
+            except Exception as e:
+                logger.error(f"Error getting tick in WebSocket: {e}")
+                await asyncio.sleep(5)  # Wait longer on error
+    except Exception as e:
+        logger.error(f"WebSocket error: {e}")
+    finally:
+        await websocket.close()
+
+
+@app.get("/api/accounts/{account_id}/trades/history")
+def get_trade_history(account_id: str, days: int = 30, user=Depends(authenticate)):
+    """Get closed trades/deal history from broker."""
+    try:
+        from backend.broker_cache import get_broker_cache
+        from backend.db_pool import get_db_connection, USE_POOL
+        from psycopg2.extras import RealDictCursor
+        from core.mt5_adapter import MT5Adapter
+        from core.ctrader_adapter import CTraderAdapter
+        from datetime import datetime, timedelta, timezone
+        
+        broker_cache = get_broker_cache()
+        broker = None
+        original_account_id = account_id
+        
+        # Try to get broker from running bot first
+        bot = controller.get_bot(account_id)
+        logger.debug(f"Bot lookup for {account_id}: {bot is not None}")
+        
+        # If account_id is "admin" and no bot found, try to get first registered bot
+        if not bot and account_id == "admin":
+            from backend.bot_bridge import list_accounts
+            registered_accounts = list_accounts()
+            logger.info(f"No bot found for 'admin'. Registered accounts: {registered_accounts}")
+            if registered_accounts:
+                first_account_id = registered_accounts[0]
+                logger.info(f"Trying first registered account: {first_account_id}")
+                bot = controller.get_bot(first_account_id)
+                if bot:
+                    account_id = first_account_id  # Use the actual account_id for database lookup
+                    logger.info(f"Using bot from account {first_account_id} for 'admin' request")
+        
+        if bot:
+            # Bot stores broker as broker_adapter (manipulai) or broker (legacy) or mt5 (PRINCESS_LIVE style)
+            broker_adapter = getattr(bot, 'broker_adapter', None)
+            broker_alt = getattr(bot, 'broker', None)
+            mt5_direct = getattr(bot, 'mt5', None)
+            
+            logger.debug(f"Bot attributes for {account_id}: broker_adapter={broker_adapter is not None}, broker={broker_alt is not None}, mt5={mt5_direct is not None}, bot_type={type(bot).__name__}")
+            
+            # For MT5 direct access (PRINCESS_LIVE style), use it directly
+            if mt5_direct and not broker_adapter and not broker_alt:
+                broker = mt5_direct
+            else:
+                broker = broker_adapter or broker_alt
+            
+            logger.info(f"Got broker from bot for {account_id}: broker_adapter={broker_adapter is not None}, broker={broker_alt is not None}, mt5={mt5_direct is not None}, final={broker is not None}, broker_type={type(broker).__name__ if broker else None}")
+            # If broker exists, use it - don't check is_connected() as it may return False
+            # even when the broker is actually working (as we can see from list_trades working)
+        
+        # If broker not found from bot, try to get from database if available
+        if not broker:
+            # If database is available, get credentials from database
+            if USE_POOL:
+                try:
+                    with get_db_connection() as conn:
+                        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                            # First, try to find the account by id (including "admin")
+                            cur.execute("""
+                                SELECT id, broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                                       mt5_login, mt5_password, mt5_server, mt5_path
+                                FROM trade_control.accounts WHERE id = %s
+                            """, (account_id,))
+                            acc_data = cur.fetchone()
+                            
+                            # If account_id is "admin" and no account found with id='admin', try to get first account
+                            if not acc_data and account_id == "admin":
+                                logger.info(f"No account found with id='admin', trying first account in database")
+                                cur.execute("""
+                                    SELECT id, broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                                           mt5_login, mt5_password, mt5_server, mt5_path
+                                    FROM trade_control.accounts 
+                                    ORDER BY created_at DESC 
+                                    LIMIT 1
+                                """)
+                                acc_data = cur.fetchone()
+                                if acc_data and 'id' in acc_data:
+                                    logger.info(f"Using first account from database: {acc_data['id']}")
+                            
+                            if acc_data:
+                                # Use the account_id from database (which contains the MT5 login number)
+                                if 'id' in acc_data:
+                                    actual_account_id = acc_data['id']
+                                    if actual_account_id != account_id:
+                                        logger.info(f"Account lookup: '{account_id}' -> '{actual_account_id}' (MT5 login: {acc_data.get('mt5_login', 'N/A')})")
+                                    account_id = actual_account_id
+                                
+                                if acc_data['broker_type'] == 'mt5' and acc_data['mt5_login']:
+                                    # Validate credentials before attempting connection
+                                    mt5_login = acc_data['mt5_login']
+                                    mt5_password = acc_data['mt5_password']
+                                    mt5_server = acc_data['mt5_server'] or 'ICMarkets-Demo'
+                                    mt5_path = acc_data['mt5_path'] or None
+                                    
+                                    # Check if credentials are valid
+                                    if not mt5_login:
+                                        logger.error(f"MT5 login is empty for account {account_id}")
+                                    elif not mt5_password:
+                                        logger.error(f"MT5 password is empty for account {account_id}")
+                                    else:
+                                        try:
+                                            # Ensure login is an integer
+                                            mt5_login_int = int(mt5_login)
+                                            logger.info(f"Attempting MT5 connection for account {account_id}: login={mt5_login_int}, server={mt5_server}, path={mt5_path or 'auto-detect'}")
+                                            
+                                            cache_key = "mt5_global"  # MT5 only supports one connection
+                                            
+                                            def create_broker():
+                                                print(f"DEBUG: create_broker() called for account {account_id}")
+                                                try:
+                                                    print(f"DEBUG: Importing MT5Adapter...")
+                                                    from core.mt5_adapter import MT5Adapter
+                                                    print(f"DEBUG: MT5Adapter imported successfully")
+                                                    temp_logger = logging.getLogger(f"MT5Adapter-{account_id}")
+                                                    logger.info(f"Creating MT5Adapter for account {account_id} with login {mt5_login_int}")
+                                                    print(f"DEBUG: About to create MT5Adapter with login={mt5_login_int}")
+                                                    adapter = MT5Adapter(
+                                                        login=mt5_login_int,
+                                                        password=mt5_password,
+                                                        server=mt5_server,
+                                                        path=mt5_path,
+                                                        logger=temp_logger
+                                                    )
+                                                    logger.info(f"MT5Adapter created successfully: {adapter}")
+                                                    print(f"DEBUG: MT5Adapter created: {adapter}")
+                                                    return adapter
+                                                except Exception as e:
+                                                    print(f"DEBUG: Exception in create_broker: {e}")
+                                                    logger.error(f"Failed to create MT5Adapter: {e}", exc_info=True)
+                                                    return None
+                                            
+                                            broker = broker_cache.get_or_create(cache_key, create_broker, account_id=account_id)
+                                            if broker:
+                                                logger.info(f"Created and connected MT5 broker from database for account {account_id}")
+                                            else:
+                                                logger.error(f"MT5 broker creation/connection failed for account {account_id}. Check credentials and MT5 connection.")
+                                                logger.error(f"  Login: {acc_data.get('mt5_login')}, Server: {acc_data.get('mt5_server') or 'ICMarkets-Demo'}, Path: {acc_data.get('mt5_path') or 'auto-detect'}")
+                                                logger.error(f"  Make sure MT5 terminal is running and logged in. Check MT5Adapter logs for detailed error.")
+                                        except ValueError as e:
+                                            logger.error(f"MT5 login '{mt5_login}' is not a valid integer for account {account_id}: {e}")
+                                        except Exception as e:
+                                            logger.error(f"Error creating MT5 adapter for account {account_id}: {e}", exc_info=True)
+                                elif acc_data['broker_type'] == 'ctrader' and acc_data['ctrader_account_id']:
+                                    cache_key = f"ctrader_{acc_data['ctrader_account_id']}_{acc_data['ctrader_server'] or 'cTrader-Demo'}"
+                                    
+                                    def create_broker():
+                                        temp_logger = logging.getLogger(f"TempBroker-{account_id}")
+                                        return CTraderAdapter(
+                                            account_id=acc_data['ctrader_account_id'],
+                                            password=acc_data['ctrader_password'],
+                                            server=acc_data['ctrader_server'] or 'cTrader-Demo',
+                                            logger=temp_logger
+                                        )
+                                    
+                                    broker = broker_cache.get_or_create(cache_key, create_broker, account_id=account_id)
+                                    if broker:
+                                        logger.info(f"Created and connected cTrader broker from database for account {account_id}")
+                                    else:
+                                        logger.error(f"cTrader broker creation/connection failed for account {account_id}. Check credentials and cTrader connection.")
+                            else:
+                                logger.warning(f"No account found in database for {original_account_id}")
+                except Exception as e:
+                    logger.error(f"Could not get broker for trade history from database: {e}", exc_info=True)
+            else:
+                logger.warning(f"Database pool not available (USE_POOL=False) for account {original_account_id}")
+        
+        if not broker:
+            # Try to get broker connection directly (without bot)
+            broker = controller.get_broker_for_account(original_account_id)
+        
+        if not broker:
+            registered_accounts = controller.bridge_list_accounts()
+            logger.warning(f"No broker found for {original_account_id} - bot running: {bot is not None}, registered accounts: {registered_accounts}, USE_POOL: {USE_POOL}")
+            raise HTTPException(status_code=503, detail="Broker not connected. Please ensure the account is configured and credentials are correct.")
+        
+        # Try to use the broker - don't fail on is_connected() check, let the actual operation fail if needed
+        logger.debug(f"Using broker for {account_id} to get trade history")
+        
+        # For MT5, try to get deal history
+        closed_trades = []
+        if hasattr(broker, '_mt5') and broker._mt5:
+            try:
+                import MetaTrader5 as mt5
+                from datetime import datetime, timedelta, timezone
+                
+                # Get deals from the last N days
+                date_from = datetime.now(timezone.utc) - timedelta(days=days)
+                date_to = datetime.now(timezone.utc)
+                
+                # Get deals (closed positions)
+                deals = mt5.history_deals_get(date_from, date_to)
+                
+                if deals:
+                    # Group deals by position ticket to reconstruct closed trades
+                    position_deals = {}
+                    for deal in deals:
+                        pos_id = deal.position_id
+                        if pos_id not in position_deals:
+                            position_deals[pos_id] = []
+                        position_deals[pos_id].append(deal)
+                    
+                    # Convert to trade format
+                    for pos_id, deal_list in position_deals.items():
+                        # Find entry and exit deals
+                        entry_deal = None
+                        exit_deal = None
+                        for deal in deal_list:
+                            if deal.entry == mt5.DEAL_ENTRY_IN:
+                                entry_deal = deal
+                            elif deal.entry == mt5.DEAL_ENTRY_OUT:
+                                exit_deal = deal
+                        
+                        if entry_deal and exit_deal:
+                            open_time_dt = datetime.fromtimestamp(entry_deal.time, tz=timezone.utc)
+                            close_time_dt = datetime.fromtimestamp(exit_deal.time, tz=timezone.utc)
+                            closed_trades.append({
+                                "ticket": entry_deal.position_id,
+                                "symbol": entry_deal.symbol,
+                                "direction": "BUY" if entry_deal.type == mt5.DEAL_TYPE_BUY else "SELL",
+                                "price_open": float(entry_deal.price),
+                                "price_close": float(exit_deal.price),
+                                "volume": float(entry_deal.volume),
+                                "profit": float(exit_deal.profit),
+                                "swap": float(exit_deal.swap) if exit_deal.swap else 0.0,
+                                "open_time": open_time_dt.isoformat(),
+                                "close_time": close_time_dt.isoformat(),
+                                "closeTime": close_time_dt.isoformat(),
+                                "openTime": open_time_dt.isoformat(),
+                            })
+            except Exception as e:
+                logger.debug(f"Could not get MT5 deal history: {e}")
+        
+        # For cTrader, closed trades would need to be fetched differently
+        # This is a limitation - cTrader API may not provide historical deals easily
+        
+        # If no trades from broker, try to get from database (synced historical trades)
+        if len(closed_trades) == 0 and USE_POOL:
+            try:
+                with get_db_connection() as conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        # Get trades from bot.trades table
+                        date_from = datetime.now(timezone.utc) - timedelta(days=days)
+                        cur.execute("""
+                            SELECT deal_ticket as ticket, symbol, trade_type as direction,
+                                   open_price as price_open, close_price as price_close,
+                                   volume, profit, open_time, close_time
+                            FROM bot.trades
+                            WHERE account_id = %s
+                            AND close_time IS NOT NULL
+                            AND close_time >= %s
+                            ORDER BY close_time DESC
+                        """, (account_id, date_from))
+                        db_trades = cur.fetchall()
+                        
+                        if db_trades:
+                            for trade in db_trades:
+                                closed_trades.append({
+                                    "ticket": trade['ticket'],
+                                    "symbol": trade['symbol'],
+                                    "direction": trade['direction'],
+                                    "price_open": float(trade['price_open']),
+                                    "price_close": float(trade['price_close']),
+                                    "volume": float(trade['volume']),
+                                    "profit": float(trade['profit']) if trade['profit'] else 0.0,
+                                    "open_time": trade['open_time'].isoformat() if trade['open_time'] else None,
+                                    "close_time": trade['close_time'].isoformat() if trade['close_time'] else None,
+                                    "closeTime": trade['close_time'].isoformat() if trade['close_time'] else None,
+                                    "openTime": trade['open_time'].isoformat() if trade['open_time'] else None,
+                                })
+                            logger.info(f"Retrieved {len(db_trades)} historical trades from database for account {account_id}")
+            except Exception as e:
+                logger.debug(f"Could not get trades from database: {e}")
+        
+        return {"trades": closed_trades, "count": len(closed_trades)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting trade history: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get trade history: {str(e)}")
+
+
+@app.get("/api/accounts/{account_id}/messages/bot")
+def get_bot_messages(account_id: str, limit: int = 100, user=Depends(authenticate)):
+    """Get bot messages for an account."""
+    try:
+        from backend.db_pool import get_db_connection, USE_POOL
+        from psycopg2.extras import RealDictCursor
+
+        if not USE_POOL:
+            return {"messages": []}
+
+        with get_db_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    SELECT id, message, message_type, level, created_at
+                    FROM trade_control.bot_messages
+                    WHERE account_id = %s
+                    ORDER BY created_at DESC
+                    LIMIT %s
+                """, (account_id, limit))
+                messages = cur.fetchall()
+
+                return {
+                    "messages": [
+                        {
+                            "id": msg["id"],
+                            "text": msg["message"],
+                            "type": msg["message_type"],
+                            "level": msg["level"],
+                            "timestamp": msg["created_at"].isoformat() if msg["created_at"] else None
+                        }
+                        for msg in messages
+                    ]
+                }
+    except Exception as e:
+        logger.error(f"Error getting bot messages: {e}", exc_info=True)
+        return {"messages": []}
+
+
+@app.get("/api/accounts/{account_id}/messages/user")
+def get_user_messages(account_id: str, limit: int = 100, user=Depends(authenticate)):
+    """Get user messages for an account."""
+    try:
+        from backend.db_pool import get_db_connection, USE_POOL
+        from psycopg2.extras import RealDictCursor
+
+        if not USE_POOL:
+            return {"messages": []}
+
+        with get_db_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    SELECT id, message, message_type, created_at
+                    FROM trade_control.user_messages
+                    WHERE account_id = %s
+                    ORDER BY created_at DESC
+                    LIMIT %s
+                """, (account_id, limit))
+                messages = cur.fetchall()
+
+                return {
+                    "messages": [
+                        {
+                            "id": msg["id"],
+                            "text": msg["message"],
+                            "type": msg["message_type"],
+                            "timestamp": msg["created_at"].isoformat() if msg["created_at"] else None
+                        }
+                        for msg in messages
+                    ]
+                }
+    except Exception as e:
+        logger.error(f"Error getting user messages: {e}", exc_info=True)
+        return {"messages": []}
+
+
+@app.get("/api/accounts/{account_id}/orders/history")
+def get_orders_history(account_id: str, days: int = 30, user=Depends(authenticate)):
+    """Get order history (pending orders, cancelled orders, etc.) from broker."""
+    try:
+        from backend.broker_cache import get_broker_cache
+        from backend.db_pool import get_db_connection, USE_POOL
+        from psycopg2.extras import RealDictCursor
+        from core.mt5_adapter import MT5Adapter
+        from core.ctrader_adapter import CTraderAdapter
+        
+        broker_cache = get_broker_cache()
+        broker = None
+        
+        # Try to get broker from running bot first
+        bot = controller.get_bot(account_id)
+        if bot:
+            broker = getattr(bot, 'broker_adapter', None) or getattr(bot, 'broker', None)
+            logger.debug(f"Got broker from bot for {account_id}: {broker is not None}")
+        
+        # If broker not found from bot, try to get from database if available
+        if not broker:
+            if USE_POOL:
+                try:
+                    with get_db_connection() as conn:
+                        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                            cur.execute("""
+                                SELECT broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                                       mt5_login, mt5_password, mt5_server, mt5_path
+                                FROM trade_control.accounts WHERE id = %s
+                            """, (account_id,))
+                            acc_data = cur.fetchone()
+                            
+                            if acc_data:
+                                if acc_data['broker_type'] == 'mt5' and acc_data['mt5_login']:
+                                    cache_key = f"mt5_{acc_data['mt5_login']}_{acc_data['mt5_server'] or 'ICMarkets-Demo'}"
+                                    
+                                    def create_broker():
+                                        return MT5Adapter(
+                                            login=int(acc_data['mt5_login']),
+                                            password=acc_data['mt5_password'],
+                                            server=acc_data['mt5_server'] or 'ICMarkets-Demo',
+                                            path=acc_data['mt5_path'] or None
+                                        )
+                                    
+                                    broker = broker_cache.get_or_create(cache_key, create_broker, account_id=account_id)
+                                elif acc_data['broker_type'] == 'ctrader' and acc_data['ctrader_account_id']:
+                                    cache_key = f"ctrader_{acc_data['ctrader_account_id']}_{acc_data['ctrader_server'] or 'cTrader-Demo'}"
+                                    
+                                    def create_broker():
+                                        temp_logger = logging.getLogger(f"TempBroker-{account_id}")
+                                        return CTraderAdapter(
+                                            account_id=acc_data['ctrader_account_id'],
+                                            password=acc_data['ctrader_password'],
+                                            server=acc_data['ctrader_server'] or 'cTrader-Demo',
+                                            logger=temp_logger
+                                        )
+                                    
+                                    broker = broker_cache.get_or_create(cache_key, create_broker, account_id=account_id)
+                except Exception as e:
+                    logger.debug(f"Could not get broker for orders history from database: {e}")
+        
+        if not broker:
+            logger.warning(f"No broker found for {account_id} - bot running: {bot is not None if 'bot' in locals() else False}")
+            return {"orders": []}
+        
+        # Get orders from broker
+        orders = []
+        if hasattr(broker, '_mt5') and broker._mt5:
+            try:
+                import MetaTrader5 as mt5
+                from datetime import datetime, timedelta, timezone
+                
+                # Get orders from the last N days
+                date_from = datetime.now(timezone.utc) - timedelta(days=days)
+                date_to = datetime.now(timezone.utc)
+                
+                # Get order history
+                order_history = mt5.history_orders_get(date_from, date_to)
+                
+                if order_history:
+                    for order in order_history:
+                        orders.append({
+                            "ticket": order.ticket,
+                            "symbol": order.symbol,
+                            "type": "BUY" if order.type == 0 else "SELL",
+                            "volume": order.volume_initial,
+                            "price_open": order.price_open,
+                            "price_current": order.price_current,
+                            "price_stoplimit": order.price_stoplimit,
+                            "time_setup": datetime.fromtimestamp(order.time_setup, tz=timezone.utc).isoformat() if order.time_setup else None,
+                            "time_done": datetime.fromtimestamp(order.time_done, tz=timezone.utc).isoformat() if order.time_done else None,
+                            "time_expiration": datetime.fromtimestamp(order.time_expiration, tz=timezone.utc).isoformat() if order.time_expiration else None,
+                            "type_filling": order.type_filling,
+                            "type_time": order.type_time,
+                            "reason": order.reason,
+                            "state": order.state,  # ORDER_STATE_PLACED, ORDER_STATE_CANCELED, etc.
+                            "status": "PENDING" if order.state == 1 else "FILLED" if order.state == 2 else "CANCELED" if order.state == 4 else "PARTIAL" if order.state == 3 else "UNKNOWN"
+                        })
+            except Exception as e:
+                logger.debug(f"Could not get MT5 order history: {e}")
+        
+        return {"orders": orders}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting orders history: {e}", exc_info=True)
+        return {"orders": []}
+
+
+@app.get("/api/accounts/{account_id}/candles")
+def get_candles(account_id: str, symbol: str = "XAUUSD", timeframe: str = "M1", count: int = 200, user=Depends(authenticate)):
+    """Get historical candles for chart display. Works with both manually connected accounts and running bots."""
+    try:
+        from backend.broker_cache import get_broker_cache
+        from backend.db_pool import get_db_connection, USE_POOL
+        from psycopg2.extras import RealDictCursor
+        from core.mt5_adapter import MT5Adapter
+        from core.ctrader_adapter import CTraderAdapter
+        from core.account_connector import connector_manager
+
+        broker_cache = get_broker_cache()
+        broker = None
+        original_account_id = account_id
+
+        # PRIORITY 1: Try to get broker from manually connected account (via connector_manager)
+        # This allows charts to work immediately after connecting, without starting the bot
+        broker = connector_manager.get_broker_for_account(account_id)
+        if broker:
+            logger.info(f"Got broker from connector_manager for {account_id} (manually connected account)")
+
+        # PRIORITY 2: Try to get broker from running bot
+        if not broker:
+            bot = controller.get_bot(account_id)
+            logger.debug(f"Bot lookup for {account_id}: {bot is not None}")
+
+            # If account_id is "admin" and no bot found, try to get first registered bot
+            if not bot and account_id == "admin":
+                from backend.bot_bridge import list_accounts
+                registered_accounts = list_accounts()
+                logger.info(f"No bot found for 'admin'. Registered accounts: {registered_accounts}")
+                if registered_accounts:
+                    first_account_id = registered_accounts[0]
+                    logger.info(f"Trying first registered account: {first_account_id}")
+                    bot = controller.get_bot(first_account_id)
+                    if bot:
+                        account_id = first_account_id  # Use the actual account_id for database lookup
+                        logger.info(f"Using bot from account {first_account_id} for 'admin' request")
+
+            if bot:
+                # Bot stores broker as broker_adapter (manipulai) or broker (legacy) or mt5 (PRINCESS_LIVE style)
+                broker_adapter = getattr(bot, 'broker_adapter', None)
+                broker_alt = getattr(bot, 'broker', None)
+                mt5_direct = getattr(bot, 'mt5', None)
+
+                logger.debug(f"Bot attributes for {account_id}: broker_adapter={broker_adapter is not None}, broker={broker_alt is not None}, mt5={mt5_direct is not None}, bot_type={type(bot).__name__}")
+
+                # For MT5 direct access (PRINCESS_LIVE style), use it directly
+                if mt5_direct and not broker_adapter and not broker_alt:
+                    broker = mt5_direct
+                else:
+                    broker = broker_adapter or broker_alt
+
+                logger.info(f"Got broker from bot for {account_id}: broker_adapter={broker_adapter is not None}, broker={broker_alt is not None}, mt5={mt5_direct is not None}, final={broker is not None}, broker_type={type(broker).__name__ if broker else None}")
+                # If broker exists, use it - don't check is_connected() as it may return False
+                # even when the broker is actually working (as we can see from list_trades working)
+        
+        # If broker not found from bot, try to get from database if available
+        if not broker:
+            # If database is available, get credentials from database
+            if USE_POOL:
+                try:
+                    with get_db_connection() as conn:
+                        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                            # First, try to find the account by id (including "admin")
+                            cur.execute("""
+                                SELECT id, broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                                       mt5_login, mt5_password, mt5_server, mt5_path
+                                FROM trade_control.accounts WHERE id = %s
+                            """, (account_id,))
+                            acc_data = cur.fetchone()
+                            
+                            # If account_id is "admin" and no account found with id='admin', try to get first account
+                            if not acc_data and account_id == "admin":
+                                logger.info(f"No account found with id='admin', trying first account in database")
+                                cur.execute("""
+                                    SELECT id, broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                                           mt5_login, mt5_password, mt5_server, mt5_path
+                                    FROM trade_control.accounts 
+                                    ORDER BY created_at DESC 
+                                    LIMIT 1
+                                """)
+                                acc_data = cur.fetchone()
+                                if acc_data and 'id' in acc_data:
+                                    logger.info(f"Using first account from database: {acc_data['id']}")
+                            
+                            if acc_data:
+                                # Use the account_id from database (which contains the MT5 login number)
+                                if 'id' in acc_data:
+                                    actual_account_id = acc_data['id']
+                                    if actual_account_id != account_id:
+                                        logger.info(f"Account lookup: '{account_id}' -> '{actual_account_id}' (MT5 login: {acc_data.get('mt5_login', 'N/A')})")
+                                    account_id = actual_account_id
+                                
+                                if acc_data['broker_type'] == 'mt5' and acc_data['mt5_login']:
+                                    # Validate credentials before attempting connection
+                                    mt5_login = acc_data['mt5_login']
+                                    mt5_password = acc_data['mt5_password']
+                                    mt5_server = acc_data['mt5_server'] or 'ICMarkets-Demo'
+                                    mt5_path = acc_data['mt5_path'] or None
+                                    
+                                    # Check if credentials are valid
+                                    if not mt5_login:
+                                        logger.error(f"MT5 login is empty for account {account_id}")
+                                    elif not mt5_password:
+                                        logger.error(f"MT5 password is empty for account {account_id}")
+                                    else:
+                                        try:
+                                            # Ensure login is an integer
+                                            mt5_login_int = int(mt5_login)
+                                            logger.info(f"Attempting MT5 connection for account {account_id}: login={mt5_login_int}, server={mt5_server}, path={mt5_path or 'auto-detect'}")
+                                            
+                                            cache_key = "mt5_global"  # MT5 only supports one connection
+                                            
+                                            def create_broker():
+                                                print(f"DEBUG: create_broker() called for account {account_id}")
+                                                try:
+                                                    print(f"DEBUG: Importing MT5Adapter...")
+                                                    from core.mt5_adapter import MT5Adapter
+                                                    print(f"DEBUG: MT5Adapter imported successfully")
+                                                    temp_logger = logging.getLogger(f"MT5Adapter-{account_id}")
+                                                    logger.info(f"Creating MT5Adapter for account {account_id} with login {mt5_login_int}")
+                                                    print(f"DEBUG: About to create MT5Adapter with login={mt5_login_int}")
+                                                    adapter = MT5Adapter(
+                                                        login=mt5_login_int,
+                                                        password=mt5_password,
+                                                        server=mt5_server,
+                                                        path=mt5_path,
+                                                        logger=temp_logger
+                                                    )
+                                                    logger.info(f"MT5Adapter created successfully: {adapter}")
+                                                    print(f"DEBUG: MT5Adapter created: {adapter}")
+                                                    return adapter
+                                                except Exception as e:
+                                                    print(f"DEBUG: Exception in create_broker: {e}")
+                                                    logger.error(f"Failed to create MT5Adapter: {e}", exc_info=True)
+                                                    return None
+                                            
+                                            broker = broker_cache.get_or_create(cache_key, create_broker, account_id=account_id)
+                                            if broker:
+                                                logger.info(f"Created and connected MT5 broker from database for account {account_id}")
+                                            else:
+                                                logger.error(f"MT5 broker creation/connection failed for account {account_id}. Check credentials and MT5 connection.")
+                                                logger.error(f"  Login: {acc_data.get('mt5_login')}, Server: {acc_data.get('mt5_server') or 'ICMarkets-Demo'}, Path: {acc_data.get('mt5_path') or 'auto-detect'}")
+                                                logger.error(f"  Make sure MT5 terminal is running and logged in. Check MT5Adapter logs for detailed error.")
+                                        except ValueError as e:
+                                            logger.error(f"MT5 login '{mt5_login}' is not a valid integer for account {account_id}: {e}")
+                                        except Exception as e:
+                                            logger.error(f"Error creating MT5 adapter for account {account_id}: {e}", exc_info=True)
+                                elif acc_data['broker_type'] == 'ctrader' and acc_data['ctrader_account_id']:
+                                    cache_key = f"ctrader_{acc_data['ctrader_account_id']}_{acc_data['ctrader_server'] or 'cTrader-Demo'}"
+                                    
+                                    def create_broker():
+                                        temp_logger = logging.getLogger(f"TempBroker-{account_id}")
+                                        return CTraderAdapter(
+                                            account_id=acc_data['ctrader_account_id'],
+                                            password=acc_data['ctrader_password'],
+                                            server=acc_data['ctrader_server'] or 'cTrader-Demo',
+                                            logger=temp_logger
+                                        )
+                                    
+                                    broker = broker_cache.get_or_create(cache_key, create_broker, account_id=account_id)
+                                    if broker:
+                                        logger.info(f"Created and connected cTrader broker from database for account {account_id}")
+                                    else:
+                                        logger.error(f"cTrader broker creation/connection failed for account {account_id}. Check credentials and cTrader connection.")
+                            else:
+                                logger.warning(f"No account found in database for {original_account_id}")
+                except Exception as e:
+                    logger.error(f"Could not get broker for candles from database: {e}", exc_info=True)
+            else:
+                logger.warning(f"Database pool not available (USE_POOL=False) for account {original_account_id}")
+        
+        if not broker:
+            # Try to get broker connection directly (without bot)
+            broker = controller.get_broker_for_account(original_account_id)
+        
+        if not broker:
+            registered_accounts = controller.bridge_list_accounts()
+            logger.warning(f"No broker found for {original_account_id} - bot running: {bot is not None}, registered accounts: {registered_accounts}, USE_POOL: {USE_POOL}")
+            raise HTTPException(status_code=503, detail="Broker not connected. Please ensure the account is configured and credentials are correct.")
+        
+        # Try to use the broker - don't fail on is_connected() check, let the actual operation fail if needed
+        logger.debug(f"Using broker for {account_id} to get candles")
+        
+        # Convert timeframe string to constant
+        timeframe_map = {
+            "M1": 1, "M5": 5, "M15": 15, "M30": 30,
+            "H1": 60, "H4": 240, "D1": 1440, "W1": 10080, "MN1": 43200
+        }
+        timeframe_constant = broker.get_timeframe_constant(timeframe) if hasattr(broker, 'get_timeframe_constant') else timeframe_map.get(timeframe.upper(), 1)
+        
+        # Get historical candles
+        try:
+            candles = broker.get_rates(symbol, timeframe_constant, count, 0)
+        except Exception as e:
+            logger.error(f"Error getting candles from broker: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail=f"Failed to get candles: {str(e)}")
+        
+        if not candles:
+            raise HTTPException(status_code=404, detail="No candle data available")
+        
+        # Convert to JSON-serializable format
+        result = []
+        for candle in candles:
+            result.append({
+                "time": candle.time,
+                "open": candle.open,
+                "high": candle.high,
+                "low": candle.low,
+                "close": candle.close,
+                "volume": candle.volume
+            })
+        
+        return {"candles": result, "symbol": symbol, "timeframe": timeframe}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting candles: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to get candles: {str(e)}")
+
+
+# ---------- News API Endpoints ----------
+
+class NewsRequest(BaseModel):
+    trading_pairs: List[str]
+    user_groq_key: Optional[str] = None
+    user_gemini_key: Optional[str] = None
+
+class NewsArticle(BaseModel):
+    id: str
+    title: str
+    url: str
+    source: str
+    time: str
+    symbol: str
+    snippet: str
+    image: str
+    aiSummary: str
+    fullText: Optional[str] = None
+
+# ---------- User Quotes API Endpoints ----------
+
+class UserQuoteRequest(BaseModel):
+    trading_pair: str
+@app.get("/api/user/quotes")
+def api_get_user_quotes(user=Depends(authenticate)):
+    """Get user's selected trading pairs/quotes."""
+    from backend.db_auth import get_user_id
+    from backend.db_pool import get_db_connection
+    from psycopg2.extras import RealDictCursor
+
+    logger.info(f"Getting quotes for user: {user}")
+
+    user_id = get_user_id(user)
+    if not user_id:
+        # Try to find user with case-insensitive match or create if authenticated via env vars
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    # Try case-insensitive match first
+                    cur.execute("SELECT id, username FROM trade_control.users WHERE LOWER(username) = LOWER(%s)", (user,))
+                    result = cur.fetchone()
+                    if result:
+                        user_id = result['id']
+                        logger.info(f"Found user with case-insensitive match: {result['username']} (ID: {user_id})")
+                    else:
+                        # User authenticated but doesn't exist in DB - create them
+                        logger.warning(f"User '{user}' authenticated but not in database. Creating user...")
+                        import bcrypt
+                        password_hash = bcrypt.hashpw("changeme".encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                        cur.execute("""
+                            INSERT INTO trade_control.users
+                            (username, password_hash, is_admin, is_active)
+                            VALUES (%s, %s, %s, true)
+                            ON CONFLICT (username) DO UPDATE SET username = EXCLUDED.username
+                            RETURNING id
+                        """, (user, password_hash, user.lower() == 'admin'))
+                        result = cur.fetchone()
+                        if result:
+                            user_id = result['id']
+                            logger.info(f"Created user '{user}' in database (ID: {user_id})")
+                        else:
+                            cur.execute("SELECT id FROM trade_control.users WHERE username = %s", (user,))
+                            result = cur.fetchone()
+                            if result:
+                                user_id = result['id']
+        except Exception as e:
+            logger.error(f"Error looking up/creating user: {e}")
+            raise HTTPException(status_code=500, detail=f"Error with user account: {str(e)}")
+
+    if not user_id:
+        raise HTTPException(status_code=404, detail=f"User not found: {user}")
+
+    logger.info(f"User ID resolved: {user_id} for username {user}")
+
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    SELECT trading_pair
+                    FROM trade_control.user_quotes
+                    WHERE user_id = %s
+                    ORDER BY created_at ASC
+                """, (user_id,))
+                quotes = cur.fetchall()
+                return [q['trading_pair'] for q in quotes]
+    except Exception as e:
+        logger.error(f"Error getting user quotes: {e}")
+        raise HTTPException(status_code=500, detail=f"Error getting user quotes: {e}")
+
+
+@app.post("/api/user/quotes")
+def api_add_user_quote(request: UserQuoteRequest, user=Depends(authenticate)):
+    """Add a trading pair to user's quotes."""
+    from backend.db_auth import get_user_id
+    from backend.db_pool import get_db_connection
+    
+    logger.info(f"Adding quote request: user={user}, trading_pair={request.trading_pair}")
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        # Try to find user with case-insensitive match or create if authenticated via env vars
+        from backend.db_pool import get_db_connection
+        from backend.db_auth import hash_password
+        from psycopg2.extras import RealDictCursor
+        try:
+            with get_db_connection() as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    # Try case-insensitive match first
+                    cur.execute("SELECT id, username FROM trade_control.users WHERE LOWER(username) = LOWER(%s)", (user,))
+                    result = cur.fetchone()
+                    if result:
+                        user_id = result['id']
+                        logger.info(f"Found user with case-insensitive match: {result['username']} (ID: {user_id})")
+                    else:
+                        # User authenticated but doesn't exist in DB - create them
+                        # This happens when auth succeeds via env vars but user isn't in DB
+                        logger.warning(f"User '{user}' authenticated but not in database. Creating user...")
+                        try:
+                            # Hash password using bcrypt (same as db_auth does)
+                            import bcrypt
+                            password_hash = bcrypt.hashpw("changeme".encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                            cur.execute("""
+                                INSERT INTO trade_control.users 
+                                (username, password_hash, is_admin, is_active)
+                                VALUES (%s, %s, %s, true)
+                                ON CONFLICT (username) DO UPDATE SET username = EXCLUDED.username
+                                RETURNING id
+                            """, (user, password_hash, user.lower() == 'admin'))
+                            result = cur.fetchone()
+                            if result:
+                                user_id = result['id']
+                                logger.info(f"Created user '{user}' in database (ID: {user_id})")
+                            else:
+                                # Try to get it again after insert
+                                cur.execute("SELECT id FROM trade_control.users WHERE username = %s", (user,))
+                                result = cur.fetchone()
+                                if result:
+                                    user_id = result['id']
+                        except Exception as create_error:
+                            logger.error(f"Error creating user: {create_error}")
+                            # List all users for debugging
+                            cur.execute("SELECT id, username FROM trade_control.users LIMIT 10")
+                            all_users = cur.fetchall()
+                            raise HTTPException(
+                                status_code=500,
+                                detail=f"User '{user}' not found and could not be created. Available users: {[u['username'] for u in all_users]}. Error: {str(create_error)}"
+                            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Error looking up/creating user: {e}")
+            raise HTTPException(status_code=500, detail=f"Error with user account: {str(e)}")
+    
+    if not user_id:
+        raise HTTPException(status_code=404, detail=f"User not found: {user}")
+    
+    logger.info(f"User ID resolved: {user_id} for username {user}")
+    
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                # Check if quote already exists
+                cur.execute("""
+                    SELECT id FROM trade_control.user_quotes
+                    WHERE user_id = %s AND trading_pair = %s
+                """, (user_id, request.trading_pair))
+                existing = cur.fetchone()
+                
+                if existing:
+                    logger.info(f"Quote {request.trading_pair} already exists for user {user_id}")
+                    return {"ok": True, "message": f"{request.trading_pair} is already in your quotes"}
+                
+                # Insert new quote (ON CONFLICT DO NOTHING handles duplicates gracefully)
+                cur.execute("""
+                    INSERT INTO trade_control.user_quotes (user_id, trading_pair)
+                    VALUES (%s, %s)
+                    ON CONFLICT (user_id, trading_pair) DO NOTHING
+                    RETURNING id
+                """, (user_id, request.trading_pair))
+                
+                result = cur.fetchone()
+                
+                if result:
+                    # New quote was inserted
+                    logger.info(f"Successfully added quote {request.trading_pair} for user {user_id} (ID: {result[0]})")
+                    return {"ok": True, "message": f"Added {request.trading_pair} to your quotes"}
+                else:
+                    # Quote already exists (ON CONFLICT DO NOTHING)
+                    logger.info(f"Quote {request.trading_pair} already exists for user {user_id}")
+                    return {"ok": True, "message": f"{request.trading_pair} is already in your quotes"}
+                    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error adding user quote: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error adding quote: {str(e)}")
+
+@app.delete("/api/user/quotes/{trading_pair}")
+def api_remove_user_quote(trading_pair: str, user=Depends(authenticate)):
+    """Remove a trading pair from user's quotes."""
+    from backend.db_auth import get_user_id
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    DELETE FROM trade_control.user_quotes
+                    WHERE user_id = %s AND trading_pair = %s
+                """, (user_id, trading_pair))
+        return {"ok": True, "message": f"Removed {trading_pair} from your quotes"}
+    except Exception as e:
+        logger.error(f"Error removing user quote: {e}")
+        raise HTTPException(status_code=500, detail=f"Error removing quote: {e}")
+
+# ---------- News API Endpoints ----------
+
+@app.post("/api/news/fetch", response_model=List[NewsArticle])
+def api_fetch_news(request: NewsRequest, user=Depends(authenticate)):
+    """
+    Fetch and analyze news articles for trading pairs.
+    Uses Groq (primary) and Gemini (backup) for AI summaries.
+    If trading_pairs not provided, uses user's selected quotes from database.
+    """
+    from backend.db_auth import get_user_id
+    from backend.db_pool import get_db_connection
+    from psycopg2.extras import RealDictCursor
+    
+    try:
+        from backend.news_service import fetch_news_articles, process_news_article
+        from backend.news_db import store_news_article, store_user_news_summary, get_user_news, log_news_fetch
+        
+        # Get user's trading pairs from database if not provided
+        trading_pairs = request.trading_pairs
+        if not trading_pairs or len(trading_pairs) == 0:
+            user_id = get_user_id(user)
+            if not user_id:
+                # Try to find user with case-insensitive match or create if authenticated via env vars
+                try:
+                    with get_db_connection() as conn:
+                        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                            # Try case-insensitive match first
+                            cur.execute("SELECT id, username FROM trade_control.users WHERE LOWER(username) = LOWER(%s)", (user,))
+                            result = cur.fetchone()
+                            if result:
+                                user_id = result['id']
+                                logger.info(f"Found user with case-insensitive match: {result['username']} (ID: {user_id})")
+                            else:
+                                # User authenticated but doesn't exist in DB - create them
+                                logger.warning(f"User '{user}' authenticated but not in database. Creating user...")
+                                import bcrypt
+                                password_hash = bcrypt.hashpw("changeme".encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                                cur.execute("""
+                                    INSERT INTO trade_control.users 
+                                    (username, password_hash, is_admin, is_active)
+                                    VALUES (%s, %s, %s, true)
+                                    ON CONFLICT (username) DO UPDATE SET username = EXCLUDED.username
+                                    RETURNING id
+                                """, (user, password_hash, user.lower() == 'admin'))
+                                result = cur.fetchone()
+                                if result:
+                                    user_id = result['id']
+                                    logger.info(f"Created user '{user}' in database (ID: {user_id})")
+                                else:
+                                    cur.execute("SELECT id FROM trade_control.users WHERE username = %s", (user,))
+                                    result = cur.fetchone()
+                                    if result:
+                                        user_id = result['id']
+                except Exception as e:
+                    logger.error(f"Error looking up/creating user: {e}")
+                    # Continue without user_id - will use fallback defaults
+            
+            if user_id:
+                with get_db_connection() as conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        cur.execute("""
+                            SELECT trading_pair
+                            FROM trade_control.user_quotes
+                            WHERE user_id = %s
+                            ORDER BY created_at ASC
+                        """, (user_id,))
+                        quotes = cur.fetchall()
+                        trading_pairs = [q['trading_pair'] for q in quotes]
+            
+            # Fallback to defaults if user has no quotes
+            if not trading_pairs or len(trading_pairs) == 0:
+                trading_pairs = ['EURUSD', 'GBPUSD', 'XAUUSD', 'BTCUSD', 'USDJPY']
+        
+        # Get user_id for caching and personal articles (with same lookup/creation logic)
+        user_id = get_user_id(user)
+        if not user_id:
+            # Try to find user with case-insensitive match or create if authenticated via env vars
+            try:
+                with get_db_connection() as conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        # Try case-insensitive match first
+                        cur.execute("SELECT id, username FROM trade_control.users WHERE LOWER(username) = LOWER(%s)", (user,))
+                        result = cur.fetchone()
+                        if result:
+                            user_id = result['id']
+                            logger.info(f"Found user with case-insensitive match: {result['username']} (ID: {user_id})")
+                        else:
+                            # User authenticated but doesn't exist in DB - create them
+                            logger.warning(f"User '{user}' authenticated but not in database. Creating user...")
+                            import bcrypt
+                            password_hash = bcrypt.hashpw("changeme".encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+                            cur.execute("""
+                                INSERT INTO trade_control.users 
+                                (username, password_hash, is_admin, is_active)
+                                VALUES (%s, %s, %s, true)
+                                ON CONFLICT (username) DO UPDATE SET username = EXCLUDED.username
+                                RETURNING id
+                            """, (user, password_hash, user.lower() == 'admin'))
+                            result = cur.fetchone()
+                            if result:
+                                user_id = result['id']
+                                logger.info(f"Created user '{user}' in database (ID: {user_id})")
+                            else:
+                                cur.execute("SELECT id FROM trade_control.users WHERE username = %s", (user,))
+                                result = cur.fetchone()
+                                if result:
+                                    user_id = result['id']
+            except Exception as e:
+                logger.error(f"Error looking up/creating user for news: {e}")
+                # Continue without user_id - will use shared articles only
+        
+        # Try to get cached news from database first
+        processed_articles = []
+        if user_id:
+            logger.info(f"Fetching cached news for user {user_id} with trading pairs: {trading_pairs}")
+            # Fetch more articles so we can distribute them across pairs
+            cached_news = get_user_news(user_id, trading_pairs, limit=50)  # Get more to distribute
+            logger.info(f"Cached news query returned {len(cached_news) if cached_news else 0} articles")
+            if cached_news and len(cached_news) > 0:  # Use cache if we have any articles
+                logger.info(f"Using cached news for user {user_id} ({len(cached_news)} articles)")
+                
+                # Distribute articles across trading pairs
+                # Group articles by their trading pairs
+                articles_by_pair = {pair: [] for pair in trading_pairs}
+                unassigned_articles = []
+                
+                for article in cached_news:
+                    article_pairs = article.get('trading_pairs', [])
+                    if isinstance(article_pairs, str):
+                        # If stored as string, try to parse it
+                        import json
+                        try:
+                            article_pairs = json.loads(article_pairs)
+                        except:
+                            article_pairs = [article_pairs] if article_pairs else []
+                    elif not isinstance(article_pairs, list):
+                        article_pairs = []
+                    
+                    # Find which user pairs this article matches
+                    matched_pairs = [p for p in trading_pairs if p in article_pairs] if article_pairs else []
+                    
+                    if matched_pairs:
+                        # Assign to the first matching pair that has fewer articles
+                        assigned = False
+                        for pair in matched_pairs:
+                            if len(articles_by_pair[pair]) < len(cached_news) // len(trading_pairs) + 1:
+                                articles_by_pair[pair].append((article, pair))
+                                assigned = True
+                                break
+                        if not assigned:
+                            # All matching pairs are full, assign to the one with least articles
+                            min_pair = min(matched_pairs, key=lambda p: len(articles_by_pair[p]))
+                            articles_by_pair[min_pair].append((article, min_pair))
+                    else:
+                        # Article doesn't match any specific pair, assign to least populated pair
+                        unassigned_articles.append(article)
+                
+                # Distribute unassigned articles to pairs that need more
+                for article in unassigned_articles:
+                    min_pair = min(trading_pairs, key=lambda p: len(articles_by_pair[p]))
+                    articles_by_pair[min_pair].append((article, min_pair))
+                
+                # Flatten and process articles
+                all_assigned_articles = []
+                for pair in trading_pairs:
+                    all_assigned_articles.extend(articles_by_pair[pair])
+                
+                # Process cached articles and return them immediately
+                for article, assigned_pair in all_assigned_articles[:12]:  # Limit to 12 total
+                    # Log URL for debugging
+                    article_url_from_db = article.get('url') or article.get('article_url')
+                    if not article_url_from_db:
+                        logger.warning(f"Cached article {article.get('id')} missing URL - this is unexpected")
+                    # Format time for cached articles
+                    from datetime import datetime
+                    try:
+                        if article.get('published_at'):
+                            pub_date = article['published_at']
+                            if isinstance(pub_date, str):
+                                pub_date = datetime.fromisoformat(pub_date.replace('Z', '+00:00'))
+                            now = datetime.now(pub_date.tzinfo) if hasattr(pub_date, 'tzinfo') and pub_date.tzinfo else datetime.now()
+                            diff = now - pub_date
+                            if diff.total_seconds() < 3600:
+                                time_str = f"{int(diff.total_seconds() / 60)} minutes ago"
+                            elif diff.total_seconds() < 86400:
+                                time_str = f"{int(diff.total_seconds() / 3600)} hours ago"
+                            else:
+                                time_str = f"{int(diff.total_seconds() / 86400)} days ago"
+                        else:
+                            time_str = "Recently"
+                    except:
+                        time_str = "Recently"
+                    
+                    # Ensure full_text is available - check if it's stored in database
+                    full_text = article.get('full_text')
+                    # Handle None, empty string, or very short text
+                    if full_text is None:
+                        full_text = ''
+                    elif isinstance(full_text, bytes):
+                        # If stored as bytes, decode it
+                        full_text = full_text.decode('utf-8', errors='ignore')
+                    else:
+                        full_text = str(full_text) if full_text else ''
+                    
+                    snippet = article.get('snippet', '')
+                    title = article.get('title', '')
+                    # Use the assigned pair instead of always taking the first one
+                    symbol = assigned_pair
+                    
+                    # Log for debugging
+                    if full_text:
+                        logger.debug(f"Retrieved full_text for article {article.get('id')}: length={len(full_text)}")
+                    else:
+                        logger.debug(f"No full_text for article {article.get('id')}, will generate")
+                    
+                    if not full_text or len(full_text) < 200:
+                        # Generate a comprehensive full article from available data
+                        if snippet and len(snippet) > 50:
+                            full_text = f"""{title}
+
+{snippet}
+
+**Market Overview**
+Recent developments in {symbol} trading show significant market activity with increased volatility compared to previous sessions. Trading volume has been above average, indicating strong institutional and retail participation.
+
+**Technical Analysis**
+Technical analysts have identified several key support and resistance levels that traders should monitor:
+- Primary Support: Current price action suggests strong support at recent lows
+- Resistance Levels: Multiple resistance zones have been identified at key psychological levels
+- Moving Averages: Price is currently trading near key moving averages, indicating potential trend direction
+
+**Fundamental Factors**
+Economic indicators and geopolitical events continue to influence {symbol} price movements. Key factors include:
+- Central bank policy decisions affecting currency markets
+- Economic data releases impacting market sentiment
+- Geopolitical tensions creating volatility
+
+**Trading Recommendations**
+Based on current market conditions, traders should:
+1. Monitor key support and resistance levels for breakout opportunities
+2. Use proper risk management with stop-loss orders
+3. Consider position sizing based on account risk tolerance
+4. Watch for volume confirmation before entering trades
+
+**Risk Considerations**
+As with all trading, it's important to:
+- Never risk more than you can afford to lose
+- Use appropriate position sizing
+- Set stop-loss orders to limit downside risk
+- Monitor market conditions continuously
+
+This analysis is for informational purposes only and should not be considered as financial advice. Always conduct your own research and consult with a financial advisor before making trading decisions.
+
+For the complete original article, please visit: {article.get('url', 'the source website')}"""
+                        else:
+                            # If we don't even have a snippet, create a basic article
+                            full_text = f"""{title}
+
+**Market Analysis: {symbol}**
+
+Recent trading activity in {symbol} has shown significant market movements. Traders are monitoring key technical levels and fundamental factors that could impact price direction.
+
+**Key Points:**
+- Market volatility is being influenced by current economic conditions
+- Technical indicators suggest potential trading opportunities
+- Risk management remains essential for all trading decisions
+
+**Trading Outlook:**
+Current market conditions require careful analysis and proper risk management. Traders should monitor support and resistance levels while considering fundamental factors that may impact price movements.
+
+This analysis is for informational purposes only. Always conduct your own research before making trading decisions."""
+                    
+                    # Ensure URL is present - it should always be available since we extract text from it
+                    article_url = article.get('url') or article.get('article_url') or ''
+                    if not article_url:
+                        logger.warning(f"Article {article.get('id')} missing URL - this shouldn't happen if we extracted text from it")
+                    
+                    processed_articles.append(NewsArticle(
+                        id=f"news-{article['id']}",
+                        title=article['title'],
+                        url=article_url,
+                        source=article['source'],
+                        time=time_str,
+                        symbol=symbol,  # Use the assigned pair
+                        snippet=article['snippet'],
+                        image=article.get('image') or '',  # Ensure image is always a string
+                        aiSummary=article.get('ai_summary', ''),
+                        fullText=full_text
+                    ))
+                
+                # Return cached articles immediately - we have them from database
+                logger.info(f"Returning {len(processed_articles)} cached articles for user {user_id}")
+                # Log fetch
+                if user_id:
+                    log_news_fetch(user_id, trading_pairs, len(processed_articles), len(processed_articles), success=True)
+                return processed_articles[:12]  # Return up to 12 articles
+        
+        # Check if user has their own API keys (personal articles)
+        user_has_api_keys = bool(request.user_groq_key or request.user_gemini_key)
+        is_personal = user_has_api_keys and user_id is not None
+        
+        # Get operator API keys from environment
+        groq_key = request.user_groq_key or os.getenv("GROQ_API_KEY", "")
+        gemini_key = request.user_gemini_key or os.getenv("GEMINI_API_KEY", "")
+        newsapi_key = os.getenv("NEWSAPI_KEY", "")
+        
+        # Convert trading pairs to search terms
+        search_terms = []
+        for pair in trading_pairs:
+            if 'USD' in pair:
+                base = pair.replace('USD', '')
+                if base == 'XAU':
+                    search_terms.append('Gold')
+                elif base == 'XAG':
+                    search_terms.append('Silver')
+                elif base == 'BTC':
+                    search_terms.append('Bitcoin')
+                else:
+                    search_terms.append(base)
+            else:
+                search_terms.append(pair)
+        
+        # Fetch news articles
+        articles = fetch_news_articles(search_terms, max_articles=12, newsapi_key=newsapi_key)
+        
+        # Process each article with AI
+        processed_articles = []
+        ai_summaries_generated = 0  # Track number of AI summaries generated
+        for idx, article in enumerate(articles):
+            try:
+                # Ensure we have a URL - this is required for text extraction
+                article_url = article.get('url') or article.get('articleUrl') or ''
+                if not article_url:
+                    logger.error(f"Article {idx} missing URL - cannot process without URL. Article keys: {list(article.keys())}")
+                    continue
+                
+                processed = process_news_article(
+                    article_url,
+                    article,
+                    trading_pairs,
+                    groq_key=groq_key if groq_key else None,
+                    gemini_key=gemini_key if gemini_key else None,
+                    user_groq_key=request.user_groq_key,
+                    user_gemini_key=request.user_gemini_key
+                )
+                
+                # Ensure URL is in the processed result - it should always be there
+                if not processed.get('url'):
+                    logger.warning(f"Processed article missing URL - adding original URL: {article_url}")
+                    processed['url'] = article_url
+                
+                # Format time
+                from datetime import datetime
+                try:
+                    pub_date = datetime.fromisoformat(article['publishedAt'].replace('Z', '+00:00'))
+                    now = datetime.now(pub_date.tzinfo)
+                    diff = now - pub_date
+                    if diff.total_seconds() < 3600:
+                        time_str = f"{int(diff.total_seconds() / 60)} minutes ago"
+                    elif diff.total_seconds() < 86400:
+                        time_str = f"{int(diff.total_seconds() / 3600)} hours ago"
+                    else:
+                        time_str = f"{int(diff.total_seconds() / 86400)} days ago"
+                except:
+                    time_str = "Recently"
+                
+                # Save article to database
+                # If user has API keys, store as personal article (priority over shared)
+                # Otherwise, store as shared article
+                article_id = store_news_article(
+                    processed['url'],
+                    processed['title'],
+                    processed['source'],
+                    processed['publishedAt'],
+                    processed['snippet'],
+                    processed['image'],
+                    processed.get('fullText', ''),  # Store full article text
+                    trading_pairs,
+                    user_id=user_id if is_personal else None,
+                    is_personal=is_personal
+                )
+                
+                # Save user-specific AI summary
+                if article_id and user_id:
+                    store_user_news_summary(user_id, article_id, processed['aiSummary'], trading_pairs)
+                    ai_summaries_generated += 1
+                
+                # Ensure URL is present - it should always be there since we extract text from it
+                response_url = processed.get('url') or article_url
+                if not response_url:
+                    logger.error(f"Article {idx} has no URL - this should never happen if we extracted text")
+                    response_url = ''  # Fallback to empty string
+                
+                # Ensure image is a string (not None)
+                image_url = processed.get('image') or processed.get('urlToImage') or ''
+                
+                processed_articles.append(NewsArticle(
+                    id=f"news-{article_id or idx}",
+                    title=processed['title'],
+                    url=response_url,  # Always include the URL we used for extraction
+                    source=processed['source'],
+                    time=time_str,
+                    symbol=processed['symbol'],
+                    snippet=processed['snippet'],
+                    image=image_url,  # Ensure it's always a string
+                    aiSummary=processed['aiSummary'],
+                    fullText=processed.get('fullText')  # Return full article text
+                ))
+            except Exception as e:
+                logger.error(f"Error processing article {idx}: {e}")
+                continue
+        
+        # Log fetch operation
+        if user_id:
+            log_news_fetch(user_id, trading_pairs, len(processed_articles), ai_summaries_generated, success=True)
+        
+        # Always return at least some articles (even if empty, frontend will use mock)
+        # But try to return at least 6 articles if we have them
+        if len(processed_articles) >= 6:
+            return processed_articles[:12]
+        
+        # If we have some articles but less than 6, return them anyway
+        if len(processed_articles) > 0:
+            return processed_articles
+        
+        # If no articles processed, this will be handled by frontend fallback
+        return []
+        
+    except Exception as e:
+        logger.error(f"Error fetching news: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to fetch news: {str(e)}")
+
+
+# ---------- User Preferences API Endpoints ----------
+
+class UserChartsRequest(BaseModel):
+    charts: List[Dict[str, Any]]
+
+class ChartIndicatorsRequest(BaseModel):
+    chart_id: str
+    indicator_ids: List[str]
+
+class TradePageSettingsRequest(BaseModel):
+    symbol: str
+    indicators: List[str]
+
+@app.get("/api/user/preferences/charts")
+def api_get_user_charts(user=Depends(authenticate)):
+    """Get user's charts configuration."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import get_user_charts
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        charts = get_user_charts(user_id)
+        return {"ok": True, "charts": charts}
+    except Exception as e:
+        logger.error(f"Error getting user charts: {e}")
+        raise HTTPException(status_code=500, detail=f"Error getting user charts: {e}")
+
+@app.post("/api/user/preferences/charts")
+def api_save_user_charts(request: UserChartsRequest, user=Depends(authenticate)):
+    """Save user's charts configuration."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import save_user_charts
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        success = save_user_charts(user_id, request.charts)
+        if success:
+            return {"ok": True, "message": "Charts saved successfully"}
+        else:
+            raise HTTPException(status_code=500, detail="Failed to save charts")
+    except Exception as e:
+        logger.error(f"Error saving user charts: {e}")
+        raise HTTPException(status_code=500, detail=f"Error saving user charts: {e}")
+
+@app.get("/api/user/preferences/chart-indicators/{chart_id}")
+def api_get_chart_indicators(chart_id: str, user=Depends(authenticate)):
+    """Get indicators for a specific chart."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import get_chart_indicators
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        indicators = get_chart_indicators(user_id, chart_id)
+        return {"ok": True, "indicators": indicators}
+    except Exception as e:
+        logger.error(f"Error getting chart indicators: {e}")
+        raise HTTPException(status_code=500, detail=f"Error getting chart indicators: {e}")
+
+@app.get("/api/user/preferences/chart-indicators")
+def api_get_all_chart_indicators(user=Depends(authenticate)):
+    """Get all chart indicators for a user."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import get_all_chart_indicators
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        indicators = get_all_chart_indicators(user_id)
+        return {"ok": True, "indicators": indicators}
+    except Exception as e:
+        logger.error(f"Error getting all chart indicators: {e}")
+        raise HTTPException(status_code=500, detail=f"Error getting all chart indicators: {e}")
+
+@app.post("/api/user/preferences/chart-indicators")
+def api_save_chart_indicators(request: ChartIndicatorsRequest, user=Depends(authenticate)):
+    """Save indicators for a specific chart."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import save_chart_indicators
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        success = save_chart_indicators(user_id, request.chart_id, request.indicator_ids)
+        if success:
+            return {"ok": True, "message": "Chart indicators saved successfully"}
+        else:
+            raise HTTPException(status_code=500, detail="Failed to save chart indicators")
+    except Exception as e:
+        logger.error(f"Error saving chart indicators: {e}")
+        raise HTTPException(status_code=500, detail=f"Error saving chart indicators: {e}")
+
+@app.get("/api/user/preferences/floating-charts")
+def api_get_floating_charts(user=Depends(authenticate)):
+    """Get user's floating charts configuration."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import get_floating_charts
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        charts = get_floating_charts(user_id)
+        return {"ok": True, "charts": charts}
+    except Exception as e:
+        logger.error(f"Error getting floating charts: {e}")
+        raise HTTPException(status_code=500, detail=f"Error getting floating charts: {e}")
+
+@app.post("/api/user/preferences/floating-charts")
+def api_save_floating_charts(request: UserChartsRequest, user=Depends(authenticate)):
+    """Save user's floating charts configuration."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import save_floating_charts
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        success = save_floating_charts(user_id, request.charts)
+        if success:
+            return {"ok": True, "message": "Floating charts saved successfully"}
+        else:
+            raise HTTPException(status_code=500, detail="Failed to save floating charts")
+    except Exception as e:
+        logger.error(f"Error saving floating charts: {e}")
+        raise HTTPException(status_code=500, detail=f"Error saving floating charts: {e}")
+
+@app.get("/api/user/preferences/trade-page")
+def api_get_trade_page_settings(user=Depends(authenticate)):
+    """Get trade page settings (symbol and indicators)."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import get_trade_page_settings
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        settings = get_trade_page_settings(user_id)
+        return {"ok": True, "settings": settings}
+    except Exception as e:
+        logger.error(f"Error getting trade page settings: {e}")
+        raise HTTPException(status_code=500, detail=f"Error getting trade page settings: {e}")
+
+@app.post("/api/user/preferences/trade-page")
+def api_save_trade_page_settings(request: TradePageSettingsRequest, user=Depends(authenticate)):
+    """Save trade page settings (symbol and indicators)."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import save_trade_page_settings
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        success = save_trade_page_settings(user_id, request.symbol, request.indicators)
+        if success:
+            return {"ok": True, "message": "Trade page settings saved successfully"}
+        else:
+            raise HTTPException(status_code=500, detail="Failed to save trade page settings")
+    except Exception as e:
+        logger.error(f"Error saving trade page settings: {e}")
+        raise HTTPException(status_code=500, detail=f"Error saving trade page settings: {e}")
+
+
+# ========== User Settings (Default MT5 Path) ==========
+
+class UserSettingsRequest(BaseModel):
+    default_mt5_path: Optional[str] = None
+
+@app.get("/api/user/settings")
+def api_get_user_settings(user=Depends(authenticate)):
+    """Get user settings (default MT5 path, etc.)."""
+    from backend.db_auth import get_user_id
+    from backend.db_pool import get_db_connection
+    from psycopg2.extras import RealDictCursor
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+        if not db_password:
+            return {"ok": True, "settings": {"default_mt5_path": None}}
+        
+        with get_db_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    SELECT default_mt5_path 
+                    FROM trade_control.users 
+                    WHERE id = %s
+                """, (user_id,))
+                result = cur.fetchone()
+                
+                if result:
+                    return {
+                        "ok": True,
+                        "settings": {
+                            "default_mt5_path": result.get('default_mt5_path')
+                        }
+                    }
+                else:
+                    return {"ok": True, "settings": {"default_mt5_path": None}}
+    except Exception as e:
+        logger.error(f"Error getting user settings: {e}")
+        raise HTTPException(status_code=500, detail=f"Error getting user settings: {e}")
+
+@app.post("/api/user/settings")
+def api_save_user_settings(request: UserSettingsRequest, user=Depends(authenticate)):
+    """Save user settings (default MT5 path, etc.)."""
+    from backend.db_auth import get_user_id
+    from backend.db_pool import get_db_connection
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        db_password = os.getenv("DB_PASSWORD", "") or os.getenv("DB_PASS", "")
+        if not db_password:
+            raise HTTPException(
+                status_code=500,
+                detail="Database not configured. Please set DB_PASSWORD in your .env file."
+            )
+        
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    UPDATE trade_control.users 
+                    SET default_mt5_path = %s, updated_at = now()
+                    WHERE id = %s
+                """, (request.default_mt5_path, user_id))
+                
+                if cur.rowcount > 0:
+                    return {
+                        "ok": True,
+                        "message": "Settings saved successfully",
+                        "settings": {
+                            "default_mt5_path": request.default_mt5_path
+                        }
+                    }
+                else:
+                    raise HTTPException(status_code=404, detail="User not found")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error saving user settings: {e}")
+        raise HTTPException(status_code=500, detail=f"Error saving user settings: {e}")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.getenv("MANIPULAI_API_PORT", "8081"))
+    uvicorn.run(app, host="0.0.0.0", port=port)

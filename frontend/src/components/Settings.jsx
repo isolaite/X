@@ -1,0 +1,412 @@
+import React, { useState, useEffect } from 'react'
+import ConfigPanels from './ConfigPanels'
+
+// Available indicators
+const AVAILABLE_INDICATORS = [
+  { id: 'sma', name: 'Simple Moving Average (SMA)', category: 'Trend' },
+  { id: 'ema', name: 'Exponential Moving Average (EMA)', category: 'Trend' },
+  { id: 'rsi', name: 'Relative Strength Index (RSI)', category: 'Momentum' },
+  { id: 'macd', name: 'MACD', category: 'Momentum' },
+  { id: 'bollinger', name: 'Bollinger Bands', category: 'Volatility' },
+  { id: 'stochastic', name: 'Stochastic Oscillator', category: 'Momentum' },
+  { id: 'adx', name: 'Average Directional Index (ADX)', category: 'Trend' },
+  { id: 'atr', name: 'Average True Range (ATR)', category: 'Volatility' },
+  { id: 'fibonacci', name: 'Fibonacci Retracement', category: 'Drawing' },
+  { id: 'support_resistance', name: 'Support/Resistance Lines', category: 'Drawing' },
+]
+
+function Settings({ accountId, accountInfo, onBack, onRefresh }) {
+  const [selectedIndicators, setSelectedIndicators] = useState(() => {
+    const saved = localStorage.getItem('selectedIndicators')
+    return saved ? JSON.parse(saved) : []
+  })
+
+  const [darkMode, setDarkMode] = useState(() => {
+    const saved = localStorage.getItem('darkMode')
+    return saved === 'true'
+  })
+
+  const [selectedCategory, setSelectedCategory] = useState(null)
+  const [selectedSubcategory, setSelectedSubcategory] = useState(null)
+  const [userGroqKey, setUserGroqKey] = useState(() => {
+    return localStorage.getItem('userGroqKey') || ''
+  })
+  const [userGeminiKey, setUserGeminiKey] = useState(() => {
+    return localStorage.getItem('userGeminiKey') || ''
+  })
+
+  useEffect(() => {
+    localStorage.setItem('selectedIndicators', JSON.stringify(selectedIndicators))
+  }, [selectedIndicators])
+
+  useEffect(() => {
+    localStorage.setItem('darkMode', darkMode.toString())
+    document.documentElement.setAttribute('data-theme', darkMode ? 'dark' : 'light')
+  }, [darkMode])
+
+  useEffect(() => {
+    if (userGroqKey) {
+      localStorage.setItem('userGroqKey', userGroqKey)
+    } else {
+      localStorage.removeItem('userGroqKey')
+    }
+  }, [userGroqKey])
+
+  useEffect(() => {
+    if (userGeminiKey) {
+      localStorage.setItem('userGeminiKey', userGeminiKey)
+    } else {
+      localStorage.removeItem('userGeminiKey')
+    }
+  }, [userGeminiKey])
+
+  const toggleIndicator = (indicatorId) => {
+    setSelectedIndicators(prev => {
+      if (prev.includes(indicatorId)) {
+        return prev.filter(id => id !== indicatorId)
+      } else {
+        return [...prev, indicatorId]
+      }
+    })
+  }
+
+  if (!accountId) {
+    return (
+      <div className="settings-page">
+        <div className="settings-header">
+          <h2>Settings</h2>
+          {onBack && (
+            <button className="btn btn-secondary" onClick={onBack}>
+              ← Back
+            </button>
+          )}
+        </div>
+        <div className="card" style={{ marginTop: '20px' }}>
+          <div className="muted" style={{ padding: '40px', textAlign: 'center' }}>
+            Please select an account to access settings.
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  // Group indicators by category
+  const indicatorsByCategory = AVAILABLE_INDICATORS.reduce((acc, indicator) => {
+    if (!acc[indicator.category]) {
+      acc[indicator.category] = []
+    }
+    acc[indicator.category].push(indicator)
+    return acc
+  }, {})
+
+  return (
+    <div className="settings-page">
+      <div className="settings-header">
+        <h2>Settings</h2>
+      </div>
+      <div className="settings-content">
+        {/* Appearance Section */}
+        <div className="settings-category">
+          <div 
+            className="settings-category-header"
+            onClick={() => setSelectedCategory(selectedCategory === 'appearance' ? null : 'appearance')}
+          >
+            <span className="settings-category-title">Appearance</span>
+            <i className={`fa-solid fa-chevron-${selectedCategory === 'appearance' ? 'down' : 'right'}`}></i>
+          </div>
+          {selectedCategory === 'appearance' && (
+            <div className="settings-category-content">
+              <div className="settings-item">
+                <div className="settings-item-info">
+                  <div className="settings-item-title">Dark Mode</div>
+                  <div className="settings-item-description">Switch to dark theme</div>
+                </div>
+                <label className="settings-toggle">
+                  <input
+                    type="checkbox"
+                    checked={darkMode}
+                    onChange={(e) => setDarkMode(e.target.checked)}
+                  />
+                  <span className={`settings-toggle-slider ${darkMode ? 'active' : ''}`}></span>
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* AI API Configuration */}
+        <div className="settings-category">
+          <div 
+            className="settings-category-header"
+            onClick={() => setSelectedCategory(selectedCategory === 'ai' ? null : 'ai')}
+          >
+            <span className="settings-category-title">AI News Configuration</span>
+            <i className={`fa-solid fa-chevron-${selectedCategory === 'ai' ? 'down' : 'right'}`}></i>
+          </div>
+          {selectedCategory === 'ai' && (
+            <div className="settings-category-content">
+              <p className="settings-description" style={{ marginBottom: '16px', fontSize: '12px', color: 'var(--text-color)' }}>
+                Enter your AI API keys to enable real news fetching and AI-powered trading summaries. 
+                The system uses Groq (Llama 3) as primary and Gemini as backup. 
+                Operator keys are used as fallback if you don't provide your own.
+              </p>
+              <div className="settings-item" style={{ marginBottom: '16px' }}>
+                <div className="settings-item-info">
+                  <div className="settings-item-title">Groq API Key (Primary)</div>
+                  <div className="settings-item-description">Get free key from <a href="https://console.groq.com" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent-color)' }}>console.groq.com</a></div>
+                </div>
+                <input
+                  type="password"
+                  value={userGroqKey}
+                  onChange={(e) => setUserGroqKey(e.target.value)}
+                  placeholder="gsk_..."
+                  className="settings-api-input"
+                  style={{
+                    padding: '8px 12px',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '4px',
+                    background: 'var(--input-bg)',
+                    color: 'var(--text-color)',
+                    fontSize: '12px',
+                    width: '100%',
+                    maxWidth: '400px'
+                  }}
+                />
+              </div>
+              <div className="settings-item" style={{ marginBottom: '16px' }}>
+                <div className="settings-item-info">
+                  <div className="settings-item-title">Gemini API Key (Backup)</div>
+                  <div className="settings-item-description">Get free key from <a href="https://aistudio.google.com" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent-color)' }}>aistudio.google.com</a></div>
+                </div>
+                <input
+                  type="password"
+                  value={userGeminiKey}
+                  onChange={(e) => setUserGeminiKey(e.target.value)}
+                  placeholder="AIza..."
+                  className="settings-api-input"
+                  style={{
+                    padding: '8px 12px',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '4px',
+                    background: 'var(--input-bg)',
+                    color: 'var(--text-color)',
+                    fontSize: '12px',
+                    width: '100%',
+                    maxWidth: '400px'
+                  }}
+                />
+              </div>
+              {(userGroqKey || userGeminiKey) && (
+                <div className="settings-selected-count" style={{ marginTop: '8px', background: '#d1fae5', color: '#065f46', padding: '8px', borderRadius: '4px' }}>
+                  ✓ Your API keys configured. News will use your keys first, then operator keys as fallback.
+                </div>
+              )}
+              {!userGroqKey && !userGeminiKey && (
+                <div className="settings-selected-count" style={{ marginTop: '8px', background: '#fef3c7', color: '#92400e', padding: '8px', borderRadius: '4px' }}>
+                  ℹ Using operator API keys as fallback. Add your own keys for priority access.
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Chart Indicators Section */}
+        <div className="settings-category">
+          <div 
+            className="settings-category-header"
+            onClick={() => setSelectedCategory(selectedCategory === 'indicators' ? null : 'indicators')}
+          >
+            <span className="settings-category-title">Chart Indicators</span>
+            <i className={`fa-solid fa-chevron-${selectedCategory === 'indicators' ? 'down' : 'right'}`}></i>
+          </div>
+          {selectedCategory === 'indicators' && (
+            <div className="settings-category-content">
+              <p className="settings-description">
+                Select indicators to add to your charts. Selected indicators will be available when you click the indicators button on any chart.
+              </p>
+              
+              {Object.entries(indicatorsByCategory).map(([category, indicators]) => (
+                <div key={category} className="settings-subcategory">
+                  <div 
+                    className="settings-subcategory-header"
+                    onClick={() => setSelectedSubcategory(selectedSubcategory === category ? null : category)}
+                  >
+                    <span className="settings-subcategory-title">{category}</span>
+                    <i className={`fa-solid fa-chevron-${selectedSubcategory === category ? 'down' : 'right'}`}></i>
+                  </div>
+                  {selectedSubcategory === category && (
+                    <div className="settings-indicators-grid">
+                      {indicators.map(indicator => (
+                        <div
+                          key={indicator.id}
+                          className={`settings-indicator-item ${selectedIndicators.includes(indicator.id) ? 'selected' : ''}`}
+                          onClick={() => toggleIndicator(indicator.id)}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedIndicators.includes(indicator.id)}
+                            onChange={() => toggleIndicator(indicator.id)}
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                          <span className="settings-indicator-name">{indicator.name}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+              
+              {selectedIndicators.length > 0 && (
+                <div className="settings-selected-count">
+                  {selectedIndicators.length} indicator{selectedIndicators.length !== 1 ? 's' : ''} selected
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* MT5 Configuration */}
+        <div className="settings-category">
+          <div 
+            className="settings-category-header"
+            onClick={() => setSelectedCategory(selectedCategory === 'mt5' ? null : 'mt5')}
+          >
+            <span className="settings-category-title">MT5 Configuration</span>
+            <i className={`fa-solid fa-chevron-${selectedCategory === 'mt5' ? 'down' : 'right'}`}></i>
+          </div>
+          {selectedCategory === 'mt5' && (
+            <MT5SettingsSection />
+          )}
+        </div>
+
+        {/* Trading Configuration */}
+        <div className="settings-category">
+          <div 
+            className="settings-category-header"
+            onClick={() => setSelectedCategory(selectedCategory === 'trading' ? null : 'trading')}
+          >
+            <span className="settings-category-title">Trading Configuration</span>
+            <i className={`fa-solid fa-chevron-${selectedCategory === 'trading' ? 'down' : 'right'}`}></i>
+          </div>
+          {selectedCategory === 'trading' && (
+            <div className="settings-category-content">
+              <ConfigPanels 
+                accountId={accountId} 
+                accountInfo={accountInfo}
+                onAction={onRefresh}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function MT5SettingsSection() {
+  const [defaultMt5Path, setDefaultMt5Path] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState({ type: '', text: '' })
+
+  useEffect(() => {
+    loadSettings()
+  }, [])
+
+  const loadSettings = async () => {
+    setLoading(true)
+    try {
+      const { api } = await import('../api')
+      const settings = await api.getUserSettings()
+      setDefaultMt5Path(settings.default_mt5_path || '')
+    } catch (error) {
+      console.error('Error loading settings:', error)
+      setMessage({ type: 'error', text: 'Failed to load settings' })
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const saveSettings = async () => {
+    setSaving(true)
+    setMessage({ type: '', text: '' })
+    try {
+      const { api } = await import('../api')
+      await api.saveUserSettings({ default_mt5_path: defaultMt5Path || null })
+      setMessage({ type: 'success', text: 'Settings saved successfully!' })
+      setTimeout(() => setMessage({ type: '', text: '' }), 3000)
+    } catch (error) {
+      console.error('Error saving settings:', error)
+      setMessage({ type: 'error', text: 'Failed to save settings' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="settings-category-content">
+      <p className="settings-description" style={{ marginBottom: '16px', fontSize: '12px', color: 'var(--text-color)' }}>
+        Set your default MT5 installation path. This will be used automatically when connecting new MT5 accounts.
+        You can still override it for individual accounts.
+      </p>
+      
+      {loading ? (
+        <div style={{ padding: '20px', textAlign: 'center' }}>Loading...</div>
+      ) : (
+        <>
+          <div className="settings-item" style={{ marginBottom: '16px' }}>
+            <div className="settings-item-info">
+              <div className="settings-item-title">Default MT5 Installation Path</div>
+              <div className="settings-item-description">
+                Path to your MT5 terminal folder (e.g., C:\Program Files\MetaTrader 5 IC Markets Global)
+              </div>
+            </div>
+            <input
+              type="text"
+              value={defaultMt5Path}
+              onChange={(e) => setDefaultMt5Path(e.target.value)}
+              placeholder="C:\\Program Files\\MetaTrader 5 IC Markets Global"
+              className="settings-api-input"
+              style={{
+                padding: '8px 12px',
+                border: '1px solid var(--border-color)',
+                borderRadius: '4px',
+                background: 'var(--input-bg)',
+                color: 'var(--text-color)',
+                fontSize: '12px',
+                width: '100%',
+                maxWidth: '500px',
+                fontFamily: 'monospace'
+              }}
+            />
+          </div>
+          
+          {message.text && (
+            <div style={{
+              marginTop: '8px',
+              padding: '8px',
+              borderRadius: '4px',
+              background: message.type === 'success' ? '#d1fae5' : '#fee2e2',
+              color: message.type === 'success' ? '#065f46' : '#991b1b',
+              fontSize: '12px'
+            }}>
+              {message.text}
+            </div>
+          )}
+          
+          <button
+            className="btn btn-primary"
+            onClick={saveSettings}
+            disabled={saving}
+            style={{ marginTop: '12px' }}
+          >
+            {saving ? 'Saving...' : 'Save Settings'}
+          </button>
+        </>
+      )}
+    </div>
+  )
+}
+
+export default Settings
+

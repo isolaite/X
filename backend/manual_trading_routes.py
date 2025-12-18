@@ -1,0 +1,152 @@
+"""
+Manual Trading Routes - FastAPI endpoints for manual trading without bot logic.
+Add these routes to the main app.py file.
+"""
+import os
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from typing import Optional, Dict, Any
+
+from backend.account_manager import account_manager
+from backend.db_auth import get_user_id
+
+# Create router for manual trading endpoints
+manual_trading_router = APIRouter(tags=["manual-trading"])
+
+# Security instance for authentication
+security = HTTPBasic()
+
+def authenticate(credentials: HTTPBasicCredentials = Depends(security)):
+    """
+    Authenticate user against database.
+    Falls back to environment variables if database is unavailable.
+    """
+    from backend.db_auth import verify_password
+    
+    # Try database authentication first
+    db_auth_success = False
+    try:
+        if verify_password(credentials.username, credentials.password):
+            return credentials.username
+        db_auth_success = False
+    except Exception as e:
+        # If database auth fails, fall back to env vars for backward compatibility
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(f"Database authentication failed, falling back to env vars: {e}")
+        db_auth_success = False
+    
+    # Fall back to environment variables
+    USERNAME = os.getenv("MANIPULAI_USER", "admin")
+    PASSWORD = os.getenv("MANIPULAI_PASS", "changeme")
+    
+    if credentials.username == USERNAME and credentials.password == PASSWORD:
+        return credentials.username
+    
+    # Authentication failed
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid credentials",
+        headers={"WWW-Authenticate": "Basic"},
+    )
+
+
+@manual_trading_router.post("/accounts/{account_id}/connect")
+def manual_connect_account(account_id: str, user=Depends(authenticate)):
+    """
+    Connect an account for manual trading without starting the bot.
+    This allows users to trade manually immediately after connection.
+    """
+    return account_manager.connect_account_for_manual_trading(account_id, user)
+
+
+@manual_trading_router.delete("/accounts/{account_id}/disconnect")
+def manual_disconnect_account(account_id: str, user=Depends(authenticate)):
+    """Disconnect an account from manual trading."""
+    return account_manager.disconnect_account(account_id)
+
+
+@manual_trading_router.get("/accounts/{account_id}/status")
+def manual_account_status(account_id: str, user=Depends(authenticate)):
+    """Get the connection status of an account."""
+    return account_manager.get_account_connection_status(account_id)
+
+
+@manual_trading_router.get("/accounts/connected")
+def list_connected_accounts(user=Depends(authenticate)):
+    """Get list of manually connected account IDs."""
+    connected_accounts = account_manager.list_connected_accounts()
+    return {"connected_accounts": connected_accounts}
+
+
+@manual_trading_router.post("/accounts/{account_id}/trade")
+def manual_trade_endpoint(
+    account_id: str, 
+    action: str,
+    volume: Optional[float] = None,
+    symbol: Optional[str] = None,
+    user=Depends(authenticate)
+):
+    """Perform manual trading on a connected account."""
+    kwargs = {}
+    if volume is not None:
+        kwargs['volume'] = volume
+    if symbol is not None:
+        kwargs['symbol'] = symbol
+    
+    return account_manager.manual_trade(account_id, action, **kwargs)
+
+
+@manual_trading_router.post("/accounts/{account_id}/buy")
+def manual_buy(
+    account_id: str,
+    volume: Optional[float] = 0.01,
+    symbol: Optional[str] = 'XAUUSD',
+    user=Depends(authenticate)
+):
+    """Place a buy order manually."""
+    return account_manager.manual_trade(account_id, "buy", volume=volume, symbol=symbol)
+
+
+@manual_trading_router.post("/accounts/{account_id}/sell")
+def manual_sell(
+    account_id: str,
+    volume: Optional[float] = 0.01,
+    symbol: Optional[str] = 'XAUUSD',
+    user=Depends(authenticate)
+):
+    """Place a sell order manually."""
+    return account_manager.manual_trade(account_id, "sell", volume=volume, symbol=symbol)
+
+
+@manual_trading_router.post("/accounts/{account_id}/close-all")
+def manual_close_all(account_id: str, user=Depends(authenticate)):
+    """Close all positions manually."""
+    return account_manager.manual_trade(account_id, "close_all")
+
+
+@manual_trading_router.post("/accounts/{account_id}/close-buys")
+def manual_close_buys(account_id: str, user=Depends(authenticate)):
+    """Close all buy positions manually."""
+    return account_manager.manual_trade(account_id, "close_buys")
+
+
+@manual_trading_router.post("/accounts/{account_id}/close-sells")
+def manual_close_sells(account_id: str, user=Depends(authenticate)):
+    """Close all sell positions manually."""
+    return account_manager.manual_trade(account_id, "close_sells")
+
+
+# Integration instructions for app.py:
+"""
+To integrate these routes into your main app.py file, add this at the bottom:
+
+from backend.manual_trading_routes import manual_trading_router
+from backend.account_manager import account_manager
+
+# Add the manual trading router
+app.include_router(manual_trading_router)
+
+# Update the connect account endpoint to not auto-start bot
+# Replace the existing /accounts/connect endpoint with this version:
+"""

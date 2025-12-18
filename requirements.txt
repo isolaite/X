@@ -1,0 +1,30 @@
+# Manipulai - Main Requirements
+# Install with: pip install -r requirements.txt
+
+# Backend
+fastapi>=0.110.0
+uvicorn>=0.23.2
+python-dotenv>=1.0.0
+pydantic>=2.9.0
+websockets>=12.0
+
+# Database
+psycopg2-binary
+
+# Data Processing
+pandas
+pandas-ta
+numpy
+scikit-learn
+joblib
+
+# HTTP Client
+httpx==0.27.0
+
+# Broker Adapters (install as needed)
+# MetaTrader5  # For MT5 adapter: pip install MetaTrader5
+# OpenApiPy     # For cTrader adapter: pip install OpenApiPy (when available)
+
+# Optional: Telegram integration
+# python-telegram-bot[job-queue]
+
