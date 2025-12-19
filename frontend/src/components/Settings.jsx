@@ -70,25 +70,8 @@ function Settings({ accountId, accountInfo, onBack, onRefresh }) {
     })
   }
 
-  if (!accountId) {
-    return (
-      <div className="settings-page">
-        <div className="settings-header">
-          <h2>Settings</h2>
-          {onBack && (
-            <button className="btn btn-secondary" onClick={onBack}>
-              ← Back
-            </button>
-          )}
-        </div>
-        <div className="card" style={{ marginTop: '20px' }}>
-          <div className="muted" style={{ padding: '40px', textAlign: 'center' }}>
-            Please select an account to access settings.
-          </div>
-        </div>
-      </div>
-    )
-  }
+  // Allow appearance settings without account
+  const hasAccount = !!accountId
 
   // Group indicators by category
   const indicatorsByCategory = AVAILABLE_INDICATORS.reduce((acc, indicator) => {
@@ -134,9 +117,18 @@ function Settings({ accountId, accountInfo, onBack, onRefresh }) {
           )}
         </div>
 
-        {/* AI API Configuration */}
+        {/* Account-dependent settings - show message if no account */}
+        {!hasAccount && (
+          <div className="card" style={{ marginTop: '20px', padding: '20px', textAlign: 'center' }}>
+            <div className="muted">
+              Connect an account to access trading-related settings
+            </div>
+          </div>
+        )}
+
+        {/* AI API Configuration - Account independent */}
         <div className="settings-category">
-          <div 
+          <div
             className="settings-category-header"
             onClick={() => setSelectedCategory(selectedCategory === 'ai' ? null : 'ai')}
           >

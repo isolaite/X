@@ -197,6 +197,7 @@ class Trade(BaseModel):
     tp: Optional[float]
     silent: bool = False
     magic: int
+    time: Optional[int] = None  # Unix timestamp when position was opened
 
 
 class ForceTradeRequest(BaseModel):
@@ -679,7 +680,8 @@ class BotController:
                         sl=pos.sl if pos.sl > 0 else None,
                         tp=pos.tp if pos.tp > 0 else None,
                         silent=pos.ticket in silent_trades,
-                        magic=pos.magic
+                        magic=pos.magic,
+                        time=getattr(pos, 'time', None)  # Include time field from position
                     )
                 )
             return trades
@@ -756,7 +758,8 @@ class BotController:
                                         sl=pos.sl if pos.sl > 0 else None,
                                         tp=pos.tp if pos.tp > 0 else None,
                                         silent=False,
-                                        magic=pos.magic
+                                        magic=pos.magic,
+                                        time=getattr(pos, 'time', None)  # Include time field from position
                                     )
                                 )
                             return trades
@@ -800,7 +803,8 @@ class BotController:
                                             sl=pos.sl if pos.sl > 0 else None,
                                             tp=pos.tp if pos.tp > 0 else None,
                                             silent=False,
-                                            magic=pos.magic
+                                            magic=pos.magic,
+                                            time=getattr(pos, 'time', None)  # Include time field from position
                                         )
                                     )
                                 return trades
@@ -845,7 +849,8 @@ class BotController:
                         sl=pos.sl if pos.sl > 0 else None,
                         tp=pos.tp if pos.tp > 0 else None,
                         silent=pos.ticket in silent_trades,
-                        magic=pos.magic
+                        magic=pos.magic,
+                        time=getattr(pos, 'time', None)  # Include time field from position
                     )
                 )
             return trades
@@ -1988,6 +1993,35 @@ def api_close_sells(account_id: str, user=Depends(authenticate)):
     return {"ok": True, "closed": closed}
 
 
+@app.post("/api/accounts/{account_id}/close_position/{ticket}")
+def api_close_position(account_id: str, ticket: int, user=Depends(authenticate)):
+    """Close a single position by ticket. Works with or without bot running."""
+    import time
+    
+    # Try to get broker from bot first, then from account connection
+    bot = controller.get_bot(account_id)
+    broker = None
+    if bot:
+        broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+    
+    # If no broker from bot, get connection directly
+    if not broker:
+        broker = controller.get_broker_for_account(account_id)
+    
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    success = broker.close_position(ticket)
+    if success:
+        # Give MT5 a moment to process the closed trade before returning
+        # This ensures the trade appears in history immediately
+        time.sleep(0.3)  # 300ms delay to allow MT5 to process
+        
+        return {"ok": True, "closed": True, "message": f"Position {ticket} closed successfully", "ticket": ticket}
+    else:
+        raise HTTPException(status_code=400, detail=f"Failed to close position {ticket}")
+
+
 @app.post("/api/accounts/{account_id}/buy")
 def api_buy(account_id: str, user=Depends(authenticate)):
     """Place a buy order. Works with or without bot running."""
@@ -2096,33 +2130,29 @@ def api_reset_defaults(account_id: str, user=Depends(authenticate)):
     return {"ok": True, "message": "Settings reset to defaults"}
 
 
-@app.websocket("/api/ws/{account_id}/prices")
-async def websocket_prices(websocket: WebSocket, account_id: str, symbol: str = 'XAUUSD'):
-    """WebSocket endpoint for real-time price updates. Works with both manually connected accounts and running bots.
-
-    Query params:
-        symbol: Trading symbol to get prices for (default: XAUUSD)
+@app.websocket("/api/ws/{account_id}/trades")
+async def websocket_trades(websocket: WebSocket, account_id: str):
+    """WebSocket endpoint for real-time trade/position updates. Works with both manually connected accounts and running bots.
+    
+    Sends updates every second with current positions, prices, and profit/loss.
     """
     import asyncio
     await websocket.accept()
-
-    # Get symbol from query params if provided
-    query_symbol = websocket.query_params.get('symbol', symbol)
-    logger.info(f"WebSocket prices connection for {account_id}, symbol: {query_symbol}")
+    logger.info(f"WebSocket trades connection for {account_id}")
 
     try:
         # PRIORITY 1: Try to get broker from manually connected account (via connector_manager)
         from core.account_connector import connector_manager
         broker = connector_manager.get_broker_for_account(account_id)
         if broker:
-            logger.info(f"WebSocket: Got broker from connector_manager for {account_id} (manually connected account)")
+            logger.info(f"WebSocket trades: Got broker from connector_manager for {account_id}")
 
         # PRIORITY 2: Try to get broker from running bot
         if not broker:
             bot = controller._get_bot(account_id)
             broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
             if broker:
-                logger.info(f"WebSocket: Got broker from running bot for {account_id}")
+                logger.info(f"WebSocket trades: Got broker from running bot for {account_id}")
 
         # PRIORITY 3: Try to get broker from cache if bot not running
         if not broker:
@@ -2154,35 +2184,76 @@ async def websocket_prices(websocket: WebSocket, account_id: str, symbol: str = 
                 logger.debug(f"Could not get broker from cache: {e}")
 
         if not broker or not broker.is_connected():
+            logger.warning(f"WebSocket trades: Broker not connected for {account_id}")
             await websocket.send_json({"error": "Broker not connected. Please connect your account first."})
-            await websocket.close()
+            await websocket.close(code=1008, reason="Broker not connected")
             return
+
+        # Get silent trades if bot is running
+        bot = controller._get_bot(account_id)
+        silent_trades = getattr(bot, "silent_trades", set()) if bot else set()
 
         while True:
             try:
-                # Get current tick for the requested symbol
-                tick = broker.get_tick(query_symbol)
-                if tick:
-                    await websocket.send_json({
-                        "symbol": query_symbol,
-                        "bid": tick.bid,
-                        "ask": tick.ask,
-                        "last": tick.last,
-                        "time": tick.time,
-                        "volume": tick.volume
+                # Get current positions from broker
+                positions = broker.get_positions()
+                trades = []
+                for pos in positions:
+                    direction = "BUY" if pos.type == 0 else "SELL"
+                    trades.append({
+                        "ticket": pos.ticket,
+                        "symbol": pos.symbol,
+                        "direction": direction,
+                        "volume": pos.volume,
+                        "price_open": pos.price_open,
+                        "price_current": pos.price_current,
+                        "profit": pos.profit,
+                        "swap": pos.swap,
+                        "sl": pos.sl if pos.sl > 0 else None,
+                        "tp": pos.tp if pos.tp > 0 else None,
+                        "silent": pos.ticket in silent_trades,
+                        "magic": pos.magic
                     })
-                await asyncio.sleep(1)  # Update every second
+                
+                await websocket.send_json({
+                    "trades": trades,
+                    "timestamp": asyncio.get_event_loop().time()
+                })
+                await asyncio.sleep(0.5)  # Update every 500ms for near real-time
+            except asyncio.CancelledError:
+                # Connection was cancelled - normal shutdown
+                break
             except Exception as e:
-                logger.error(f"Error getting tick for {query_symbol} in WebSocket: {e}")
-                await asyncio.sleep(5)  # Wait longer on error
+                # Check if it's a connection closed error
+                error_str = str(e).lower()
+                if 'connection closed' in error_str or '1005' in error_str or '1006' in error_str:
+                    logger.info(f"WebSocket trades connection closed for {account_id}")
+                    break
+                logger.error(f"Error getting trades in WebSocket: {e}")
+                # Check if connection is still open before continuing
+                try:
+                    await websocket.send_json({"error": f"Error: {str(e)}"})
+                    await asyncio.sleep(2)  # Wait longer on error
+                except:
+                    # Connection closed, exit loop
+                    break
+    except asyncio.CancelledError:
+        logger.info(f"WebSocket trades connection cancelled for {account_id}")
     except Exception as e:
-        logger.error(f"WebSocket error: {e}")
+        error_str = str(e).lower()
+        if 'connection closed' in error_str or '1005' in error_str or '1006' in error_str:
+            logger.info(f"WebSocket trades connection closed for {account_id}")
+        else:
+            logger.error(f"WebSocket trades error: {e}")
     finally:
-        await websocket.close()
+        try:
+            await websocket.close()
+        except:
+            pass  # Connection already closed
 
 
 @app.get("/api/accounts/{account_id}/trades/history")
-def get_trade_history(account_id: str, days: int = 30, user=Depends(authenticate)):
+def get_trade_history(account_id: str, days: int = 30, force_refresh: bool = False, user=Depends(authenticate)):
     """Get closed trades/deal history from broker."""
     try:
         from backend.broker_cache import get_broker_cache
@@ -2370,46 +2441,97 @@ def get_trade_history(account_id: str, days: int = 30, user=Depends(authenticate
                 date_from = datetime.now(timezone.utc) - timedelta(days=days)
                 date_to = datetime.now(timezone.utc)
                 
-                # Get deals (closed positions)
+                # If force_refresh is True, add a small delay to ensure MT5 has processed recent closes
+                if force_refresh:
+                    import time
+                    time.sleep(0.2)  # 200ms delay to allow MT5 to process recently closed trades
+                
+                # Get deals (closed positions) - always fetch fresh from MT5
                 deals = mt5.history_deals_get(date_from, date_to)
                 
                 if deals:
+                    logger.info(f"Fetched {len(deals)} deals from MT5 for account {account_id}")
+                    
                     # Group deals by position ticket to reconstruct closed trades
+                    # Use position_id, but also handle deals where position_id might be 0 or missing
                     position_deals = {}
+                    deal_ticket_map = {}  # Map deal.ticket to deal for fallback
+                    
                     for deal in deals:
-                        pos_id = deal.position_id
-                        if pos_id not in position_deals:
-                            position_deals[pos_id] = []
-                        position_deals[pos_id].append(deal)
+                        # Skip deals that are not position-related (balance operations, etc.)
+                        # Only process deals related to actual trades
+                        if deal.entry == mt5.DEAL_ENTRY_IN or deal.entry == mt5.DEAL_ENTRY_OUT:
+                            pos_id = deal.position_id
+                            if pos_id == 0:
+                                # Some deals might have position_id = 0, use deal.ticket as identifier
+                                pos_id = deal.ticket
+                            
+                            if pos_id not in position_deals:
+                                position_deals[pos_id] = []
+                            position_deals[pos_id].append(deal)
+                            deal_ticket_map[deal.ticket] = deal
+                    
+                    logger.info(f"Grouped into {len(position_deals)} positions")
                     
                     # Convert to trade format
                     for pos_id, deal_list in position_deals.items():
-                        # Find entry and exit deals
-                        entry_deal = None
-                        exit_deal = None
-                        for deal in deal_list:
-                            if deal.entry == mt5.DEAL_ENTRY_IN:
-                                entry_deal = deal
-                            elif deal.entry == mt5.DEAL_ENTRY_OUT:
-                                exit_deal = deal
+                        # Sort deals by time to ensure proper ordering
+                        deal_list.sort(key=lambda d: d.time)
                         
-                        if entry_deal and exit_deal:
-                            open_time_dt = datetime.fromtimestamp(entry_deal.time, tz=timezone.utc)
-                            close_time_dt = datetime.fromtimestamp(exit_deal.time, tz=timezone.utc)
-                            closed_trades.append({
-                                "ticket": entry_deal.position_id,
-                                "symbol": entry_deal.symbol,
-                                "direction": "BUY" if entry_deal.type == mt5.DEAL_TYPE_BUY else "SELL",
-                                "price_open": float(entry_deal.price),
-                                "price_close": float(exit_deal.price),
-                                "volume": float(entry_deal.volume),
-                                "profit": float(exit_deal.profit),
-                                "swap": float(exit_deal.swap) if exit_deal.swap else 0.0,
-                                "open_time": open_time_dt.isoformat(),
-                                "close_time": close_time_dt.isoformat(),
-                                "closeTime": close_time_dt.isoformat(),
-                                "openTime": open_time_dt.isoformat(),
-                            })
+                        # Find all entry and exit deals (there may be multiple exits for partial closes)
+                        entry_deals = [d for d in deal_list if d.entry == mt5.DEAL_ENTRY_IN]
+                        exit_deals = [d for d in deal_list if d.entry == mt5.DEAL_ENTRY_OUT]
+                        
+                        if not entry_deals:
+                            # If no entry deal found, skip this position
+                            logger.debug(f"No entry deal found for position {pos_id}, skipping")
+                            continue
+                        
+                        # Use the first entry deal as the main entry point
+                        entry_deal = entry_deals[0]
+                        
+                        # Process each exit deal as a separate closed trade
+                        # This handles partial closes correctly
+                        if exit_deals:
+                            for exit_deal in exit_deals:
+                                open_time_dt = datetime.fromtimestamp(entry_deal.time, tz=timezone.utc)
+                                close_time_dt = datetime.fromtimestamp(exit_deal.time, tz=timezone.utc)
+                                
+                                # Calculate volume from exit deal (partial closes will have smaller volume)
+                                volume = float(exit_deal.volume) if exit_deal.volume > 0 else float(entry_deal.volume)
+                                
+                                # Use exit deal ticket as unique identifier for each closed trade
+                                # This ensures partial closes are treated as separate trades
+                                ticket = exit_deal.ticket if exit_deal.ticket > 0 else (entry_deal.position_id if entry_deal.position_id > 0 else entry_deal.ticket)
+                                
+                                closed_trades.append({
+                                    "ticket": ticket,
+                                    "position_id": entry_deal.position_id if entry_deal.position_id > 0 else None,
+                                    "symbol": entry_deal.symbol,
+                                    "direction": "BUY" if entry_deal.type == mt5.DEAL_TYPE_BUY else "SELL",
+                                    "price_open": float(entry_deal.price),
+                                    "price_close": float(exit_deal.price),
+                                    "volume": volume,
+                                    "profit": float(exit_deal.profit),
+                                    "swap": float(exit_deal.swap) if exit_deal.swap else 0.0,
+                                    "open_time": open_time_dt.isoformat(),
+                                    "close_time": close_time_dt.isoformat(),
+                                    "closeTime": close_time_dt.isoformat(),
+                                    "openTime": open_time_dt.isoformat(),
+                                })
+                        else:
+                            # If there's an entry but no exit yet, this is still an open trade
+                            # But we'll include it anyway if the position_id suggests it should be closed
+                            # (This handles edge cases where the exit deal might be missing)
+                            logger.debug(f"Position {pos_id} has entry but no exit deal - might be open trade")
+                    
+                    logger.info(f"Processed {len(closed_trades)} closed trades from {len(deals)} deals")
+                    
+                    # Sort closed trades by close time (most recent first)
+                    closed_trades.sort(key=lambda t: t.get("close_time") or t.get("closeTime") or "", reverse=True)
+                else:
+                    error = mt5.last_error()
+                    logger.warning(f"MT5.history_deals_get() returned None for account {account_id}. Error: {error}")
             except Exception as e:
                 logger.debug(f"Could not get MT5 deal history: {e}")
         
@@ -2666,6 +2788,10 @@ def get_candles(account_id: str, symbol: str = "XAUUSD", timeframe: str = "M1", 
         broker = connector_manager.get_broker_for_account(account_id)
         if broker:
             logger.info(f"Got broker from connector_manager for {account_id} (manually connected account)")
+        else:
+            logger.warning(f"No broker found in connector_manager for {account_id}")
+            connected_accounts = connector_manager.get_connected_accounts()
+            logger.info(f"Connected accounts in connector_manager: {connected_accounts}")
 
         # PRIORITY 2: Try to get broker from running bot
         if not broker:
@@ -2827,39 +2953,99 @@ def get_candles(account_id: str, symbol: str = "XAUUSD", timeframe: str = "M1", 
             registered_accounts = controller.bridge_list_accounts()
             logger.warning(f"No broker found for {original_account_id} - bot running: {bot is not None if 'bot' in locals() else False}, registered accounts: {registered_accounts}, USE_POOL: {USE_POOL}")
 
-            # FALLBACK: Use public market data if no broker available
-            logger.info(f"No broker available for {original_account_id}, falling back to public market data")
-            from backend.market_data_service import get_market_data_service
-
-            service = get_market_data_service()
-            if not service.is_available():
-                raise HTTPException(status_code=503, detail="No broker connected and public market data not available. Install yfinance: pip install yfinance")
-
-            candles = service.get_candles(symbol, timeframe, count)
-            if not candles:
-                raise HTTPException(status_code=404, detail=f"No candle data available for {symbol}")
-
-            return {"candles": candles}
+            # When account is connected, we MUST use broker data - don't fall back to public data
+            # This ensures MT5/cTrader data has first priority as requested
+            logger.error(f"CRITICAL: No broker available for {original_account_id} but account is connected. Cannot provide broker data.")
+            raise HTTPException(
+                status_code=503, 
+                detail=f"Trading account {original_account_id} is connected but broker (MT5/cTrader) is not available. Please ensure your trading platform is running and connected."
+            )
         
-        # Try to use the broker - don't fail on is_connected() check, let the actual operation fail if needed
-        logger.debug(f"Using broker for {account_id} to get candles")
+        # Try to use the broker - MT5/cTrader data has FIRST PRIORITY
+        logger.info(f"Using broker ({type(broker).__name__}) for {account_id} to get candles for {symbol}")
         
+        # Verify broker is connected - but don't fail immediately, try to reconnect first
+        if not broker.is_connected():
+            logger.warning(f"Broker for {account_id} reports not connected, attempting to reconnect...")
+            try:
+                if hasattr(broker, 'connect'):
+                    connected = broker.connect()
+                    if not connected:
+                        # Try one more time after a short delay
+                        import time
+                        time.sleep(0.5)
+                        connected = broker.connect()
+                        
+                    if not connected:
+                        logger.error(f"Broker reconnection failed for {account_id}")
+                        raise HTTPException(
+                            status_code=503,
+                            detail=f"Broker (MT5/cTrader) for account {account_id} is not connected. Please ensure your trading platform (MT5/cTrader) is running and logged in."
+                        )
+                    else:
+                        logger.info(f"Broker reconnected successfully for {account_id}")
+            except HTTPException:
+                raise
+            except Exception as e:
+                logger.error(f"Failed to connect broker for {account_id}: {e}", exc_info=True)
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Broker (MT5/cTrader) connection failed for account {account_id}: {str(e)}. Please check your trading platform."
+                )
+        else:
+            logger.info(f"Broker for {account_id} is connected and ready")
+
         # Convert timeframe string to constant
         timeframe_map = {
             "M1": 1, "M5": 5, "M15": 15, "M30": 30,
             "H1": 60, "H4": 240, "D1": 1440, "W1": 10080, "MN1": 43200
         }
         timeframe_constant = broker.get_timeframe_constant(timeframe) if hasattr(broker, 'get_timeframe_constant') else timeframe_map.get(timeframe.upper(), 1)
-        
-        # Get historical candles
-        try:
-            candles = broker.get_rates(symbol, timeframe_constant, count, 0)
-        except Exception as e:
-            logger.error(f"Error getting candles from broker: {e}", exc_info=True)
-            raise HTTPException(status_code=500, detail=f"Failed to get candles: {str(e)}")
-        
-        if not candles:
-            raise HTTPException(status_code=404, detail="No candle data available")
+
+        # Get historical candles from MT5/cTrader (FIRST PRIORITY)
+        # Try multiple times if needed (MT5 can be slow to respond)
+        candles = None
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                logger.info(f"Attempt {attempt}/{max_attempts}: Calling broker.get_rates({symbol}, {timeframe_constant}, {count}, 0)")
+                candles = broker.get_rates(symbol, timeframe_constant, count, 0)
+                
+                if candles and len(candles) > 0:
+                    logger.info(f"✓ Successfully got {len(candles)} candles from broker for {symbol}")
+                    break
+                elif candles is None:
+                    logger.warning(f"Broker.get_rates returned None for {symbol} (attempt {attempt}/{max_attempts})")
+                    if attempt < max_attempts:
+                        # Check connection again and try to reconnect
+                        if not broker.is_connected():
+                            logger.warning("Broker disconnected during get_rates, attempting reconnect...")
+                            if hasattr(broker, 'connect'):
+                                broker.connect()
+                        import time
+                        time.sleep(0.5 * attempt)  # Exponential backoff
+                else:
+                    logger.warning(f"Broker returned empty candles array for {symbol} (attempt {attempt}/{max_attempts})")
+                    break
+                    
+            except Exception as e:
+                logger.error(f"Error getting candles from broker ({type(broker).__name__}) for {symbol} (attempt {attempt}/{max_attempts}): {e}")
+                if attempt < max_attempts:
+                    import time
+                    time.sleep(0.5 * attempt)  # Exponential backoff before retry
+                else:
+                    # Last attempt failed
+                    raise HTTPException(
+                        status_code=500, 
+                        detail=f"Failed to get candles from {type(broker).__name__} for {symbol} after {max_attempts} attempts: {str(e)}. Please ensure the symbol is available in your trading platform."
+                    )
+
+        if not candles or len(candles) == 0:
+            logger.error(f"Broker returned no candles for {symbol} after {max_attempts} attempts. Symbol may not be available in trading platform.")
+            raise HTTPException(
+                status_code=404, 
+                detail=f"No candle data available for {symbol} from your trading account. Please ensure: 1) This symbol is available in your MT5/cTrader platform, 2) Your trading platform is running and connected, 3) The symbol name matches exactly (case-sensitive)."
+            )
         
         # Convert to JSON-serializable format
         result = []
@@ -3709,6 +3895,70 @@ def api_save_trade_page_settings(request: TradePageSettingsRequest, user=Depends
     except Exception as e:
         logger.error(f"Error saving trade page settings: {e}")
         raise HTTPException(status_code=500, detail=f"Error saving trade page settings: {e}")
+
+# ========== Cleared Trades Endpoints ==========
+
+class ClearedTradesRequest(BaseModel):
+    account_id: str
+    ticket_ids: List[int]
+    trade_type: str  # 'open' or 'closed'
+
+@app.post("/api/user/preferences/cleared-trades")
+def api_save_cleared_trades(request: ClearedTradesRequest, user=Depends(authenticate)):
+    """Save cleared/hidden trades for a user/account."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import save_cleared_trades
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        success = save_cleared_trades(user_id, request.account_id, request.ticket_ids, request.trade_type)
+        if success:
+            return {"ok": True, "message": "Cleared trades saved"}
+        else:
+            raise HTTPException(status_code=500, detail="Failed to save cleared trades")
+    except Exception as e:
+        logger.error(f"Error saving cleared trades: {e}")
+        raise HTTPException(status_code=500, detail=f"Error saving cleared trades: {e}")
+
+@app.get("/api/user/preferences/cleared-trades/{account_id}/{trade_type}")
+def api_get_cleared_trades(account_id: str, trade_type: str, user=Depends(authenticate)):
+    """Get cleared/hidden trade ticket IDs for a user/account."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import get_cleared_trades
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        ticket_ids = get_cleared_trades(user_id, account_id, trade_type)
+        return {"ok": True, "ticket_ids": ticket_ids}
+    except Exception as e:
+        logger.error(f"Error getting cleared trades: {e}")
+        raise HTTPException(status_code=500, detail=f"Error getting cleared trades: {e}")
+
+@app.delete("/api/user/preferences/cleared-trades/{account_id}/{trade_type}")
+def api_clear_cleared_trades(account_id: str, trade_type: str, user=Depends(authenticate)):
+    """Clear all cleared trades for a user/account (restore all trades)."""
+    from backend.db_auth import get_user_id
+    from backend.user_preferences_db import clear_cleared_trades
+    
+    user_id = get_user_id(user)
+    if not user_id:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    try:
+        success = clear_cleared_trades(user_id, account_id, trade_type)
+        if success:
+            return {"ok": True, "message": "Cleared trades restored"}
+        else:
+            raise HTTPException(status_code=500, detail="Failed to clear cleared trades")
+    except Exception as e:
+        logger.error(f"Error clearing cleared trades: {e}")
+        raise HTTPException(status_code=500, detail=f"Error clearing cleared trades: {e}")
 
 
 # ========== User Settings (Default MT5 Path) ==========

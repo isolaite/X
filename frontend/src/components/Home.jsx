@@ -27,6 +27,11 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   // Trade page indicators (separate from charts page) - declared early to avoid reference errors
   const [tradePageIndicators, setTradePageIndicators] = useState([])
+  // Trade page chart theme
+  const [tradePageChartTheme, setTradePageChartTheme] = useState(() => {
+    const saved = localStorage.getItem('tradePageChartTheme')
+    return saved || 'dark'
+  })
   
   // Load trade page settings from database on mount
   useEffect(() => {
@@ -250,11 +255,19 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     // TODO: Implement use stop functionality
   }
 
-  // Separate buys and sells
+  // Separate buys and sells, sort by open time (most recent first)
   const buyTrades = trades.filter(t => t.direction === 'BUY')
-    .sort((a, b) => (b.profit || 0) - (a.profit || 0))
+    .sort((a, b) => {
+      const timeA = a.open_time || a.openTime || 0
+      const timeB = b.open_time || b.openTime || 0
+      return new Date(timeB) - new Date(timeA) // Most recent first
+    })
   const sellTrades = trades.filter(t => t.direction === 'SELL')
-    .sort((a, b) => (a.profit || 0) - (b.profit || 0))
+    .sort((a, b) => {
+      const timeA = a.open_time || a.openTime || 0
+      const timeB = b.open_time || b.openTime || 0
+      return new Date(timeB) - new Date(timeA) // Most recent first
+    })
 
   const totalProfit = trades.reduce((sum, trade) => sum + (trade.profit || 0), 0)
   const [isPaused, setIsPaused] = useState(false)
@@ -620,6 +633,11 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
             currentPrice={livePrice}
             onPriceUpdate={setLivePrice}
             fullscreen={isFullscreen}
+            theme={tradePageChartTheme}
+            onThemeChange={(newTheme) => {
+              setTradePageChartTheme(newTheme)
+              localStorage.setItem('tradePageChartTheme', newTheme)
+            }}
           />
           
           {/* Chart Overlay Controls */}
@@ -655,7 +673,7 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
           {buyTrades.length === 0 ? (
             <div className="no-trades-msg">No BUY trades</div>
           ) : (
-            <div className="card-stack buy-trades-stack">
+            <div className="card-stack buy-trades-stack" style={{ maxHeight: '200px', overflowY: 'auto' }}>
               {buyTrades.map((trade) => (
                 <div key={trade.ticket} className="trade-card">
                   <div className="trade-left">
@@ -665,6 +683,47 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                   <span className={`trade-profit ${(trade.profit || 0) >= 0 ? 'positive' : 'negative'}`}>
                     {(trade.profit || 0).toFixed(2)}
                   </span>
+                  <button
+                    className="trade-close-btn"
+                    onClick={async (e) => {
+                      e.stopPropagation()
+                      e.preventDefault()
+                      
+                      const ticket = trade.ticket
+                      
+                      // Optimistically remove from UI immediately for instant feedback
+                      // The WebSocket or refresh will update with accurate data
+                      
+                      try {
+                        // Call API to close position - this should be instant
+                        await api.closePosition(accountId, ticket)
+                        
+                        // Immediately refresh trades (force refresh, don't skip even if WS connected)
+                        if (onRefresh) {
+                          onRefresh()
+                        }
+                        
+                        // Trigger immediate refresh of closed trades section with full trade data
+                        console.log(`Dispatching tradeClosed event for ticket ${ticket}, accountId ${accountId}`)
+                        window.dispatchEvent(new CustomEvent('tradeClosed', { 
+                          detail: { 
+                            ticket, 
+                            accountId,
+                            trade: trade // Pass full trade object for immediate display
+                          } 
+                        }))
+                      } catch (error) {
+                        console.error('Error closing trade:', error)
+                        // Refresh anyway to get accurate state
+                        if (onRefresh) {
+                          onRefresh()
+                        }
+                      }
+                    }}
+                    title="Close Position"
+                  >
+                    <i className="fa-solid fa-times"></i>
+                  </button>
                 </div>
               ))}
             </div>
@@ -677,7 +736,7 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
           {sellTrades.length === 0 ? (
             <div className="no-trades-msg">No SELL trades</div>
           ) : (
-            <div className="card-stack sell-trades-stack">
+            <div className="card-stack sell-trades-stack" style={{ maxHeight: '200px', overflowY: 'auto' }}>
               {sellTrades.map((trade) => (
                 <div key={trade.ticket} className="trade-card">
                   <div className="trade-left">
@@ -687,6 +746,47 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                   <span className={`trade-profit ${(trade.profit || 0) >= 0 ? 'positive' : 'negative'}`}>
                     {(trade.profit || 0).toFixed(2)}
                   </span>
+                  <button
+                    className="trade-close-btn"
+                    onClick={async (e) => {
+                      e.stopPropagation()
+                      e.preventDefault()
+                      
+                      const ticket = trade.ticket
+                      
+                      // Optimistically remove from UI immediately for instant feedback
+                      // The WebSocket or refresh will update with accurate data
+                      
+                      try {
+                        // Call API to close position - this should be instant
+                        await api.closePosition(accountId, ticket)
+                        
+                        // Immediately refresh trades (force refresh, don't skip even if WS connected)
+                        if (onRefresh) {
+                          onRefresh()
+                        }
+                        
+                        // Trigger immediate refresh of closed trades section with full trade data
+                        console.log(`Dispatching tradeClosed event for ticket ${ticket}, accountId ${accountId}`)
+                        window.dispatchEvent(new CustomEvent('tradeClosed', { 
+                          detail: { 
+                            ticket, 
+                            accountId,
+                            trade: trade // Pass full trade object for immediate display
+                          } 
+                        }))
+                      } catch (error) {
+                        console.error('Error closing trade:', error)
+                        // Refresh anyway to get accurate state
+                        if (onRefresh) {
+                          onRefresh()
+                        }
+                      }
+                    }}
+                    title="Close Position"
+                  >
+                    <i className="fa-solid fa-times"></i>
+                  </button>
                 </div>
               ))}
             </div>
@@ -773,6 +873,19 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
           >
             <i className="fa-solid fa-chart-line"></i>
             <span>Manage Indicators</span>
+          </div>
+          <div 
+            className="chart-context-menu-item"
+            onClick={(e) => {
+              e.stopPropagation()
+              const newTheme = tradePageChartTheme === 'dark' ? 'light' : 'dark'
+              setTradePageChartTheme(newTheme)
+              localStorage.setItem('tradePageChartTheme', newTheme)
+              setContextMenu({ show: false, x: 0, y: 0 })
+            }}
+          >
+            <i className={`fa-solid ${tradePageChartTheme === 'dark' ? 'fa-sun' : 'fa-moon'}`}></i>
+            <span>{tradePageChartTheme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
           </div>
           <div 
             className="chart-context-menu-item"

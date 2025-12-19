@@ -13,19 +13,84 @@ function AlwaysLiveChart({
   fullscreen = false, 
   onPriceUpdate,
   connectedAccountId = null,
-  showControls = true 
+  showControls = true,
+  theme: propTheme = 'dark',
+  onThemeChange
 }) {
   const chartContainerRef = useRef(null)
   const chartRef = useRef(null)
   const seriesRef = useRef(null)
   const wsRef = useRef(null)
   const currentBarRef = useRef(null)
+  const publicDataIntervalRef = useRef(null)
   const [priceData, setPriceData] = useState([])
   const [lastPrice, setLastPrice] = useState(currentPrice || null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState(null)
   const [dataSource, setDataSource] = useState('public') // 'public' or 'account'
   const [isConnected, setIsConnected] = useState(false)
+  const [theme, setTheme] = useState(propTheme)
+  const [contextMenu, setContextMenu] = useState({ show: false, x: 0, y: 0 })
+
+  // Define theme colors
+  const themes = {
+    dark: {
+      background: '#121212',
+      textColor: '#d1d5db',
+      gridColor: '#1f2937',
+      borderColor: '#374151',
+      upColor: '#26a69a',
+      downColor: '#ef5350',
+      wickUpColor: '#26a69a',
+      wickDownColor: '#ef5350'
+    },
+    light: {
+      background: '#ffffff',
+      textColor: '#374151',
+      gridColor: '#e5e7eb',
+      borderColor: '#d1d5db',
+      upColor: '#16a34a',
+      downColor: '#dc2626',
+      wickUpColor: '#16a34a',
+      wickDownColor: '#dc2626'
+    }
+  }
+
+  // Update theme when prop changes
+  useEffect(() => {
+    setTheme(propTheme)
+  }, [propTheme])
+
+  // Update chart theme when theme state changes
+  useEffect(() => {
+    if (chartRef.current && seriesRef.current) {
+      const currentTheme = themes[theme] || themes.dark
+      
+      chartRef.current.applyOptions({
+        layout: {
+          background: { type: ColorType.Solid, color: currentTheme.background },
+          textColor: currentTheme.textColor,
+        },
+        grid: {
+          vertLines: { color: currentTheme.gridColor },
+          horzLines: { color: currentTheme.gridColor },
+        },
+        timeScale: {
+          borderColor: currentTheme.borderColor,
+        },
+        rightPriceScale: {
+          borderColor: currentTheme.borderColor,
+        },
+      })
+
+      seriesRef.current.applyOptions({
+        upColor: currentTheme.upColor,
+        downColor: currentTheme.downColor,
+        wickUpColor: currentTheme.wickUpColor,
+        wickDownColor: currentTheme.wickDownColor,
+      })
+    }
+  }, [theme])
 
   // Fetch historical candles and initialize chart
   useEffect(() => {
@@ -54,25 +119,28 @@ function AlwaysLiveChart({
           chartRef.current = null
         }
 
+        // Use current theme
+        const currentTheme = themes[theme] || themes.dark
+
         // Create chart
         const chart = createChart(container, {
           layout: {
-            background: { type: ColorType.Solid, color: '#121212' },
-            textColor: '#d1d5db',
+            background: { type: ColorType.Solid, color: currentTheme.background },
+            textColor: currentTheme.textColor,
           },
           grid: {
-            vertLines: { color: '#1f2937' },
-            horzLines: { color: '#1f2937' },
+            vertLines: { color: currentTheme.gridColor },
+            horzLines: { color: currentTheme.gridColor },
           },
           width: width,
           height: height,
           timeScale: {
             timeVisible: true,
             secondsVisible: false,
-            borderColor: '#374151',
+            borderColor: currentTheme.borderColor,
           },
           rightPriceScale: {
-            borderColor: '#374151',
+            borderColor: currentTheme.borderColor,
           },
         })
 
@@ -80,11 +148,11 @@ function AlwaysLiveChart({
 
         // Add candlestick series
         const candlestickSeries = chart.addCandlestickSeries({
-          upColor: '#26a69a',
-          downColor: '#ef5350',
+          upColor: currentTheme.upColor,
+          downColor: currentTheme.downColor,
           borderVisible: false,
-          wickUpColor: '#26a69a',
-          wickDownColor: '#ef5350',
+          wickUpColor: currentTheme.wickUpColor,
+          wickDownColor: currentTheme.wickDownColor,
         })
 
         seriesRef.current = candlestickSeries
@@ -208,17 +276,23 @@ function AlwaysLiveChart({
     }
 
     const connectAccountLiveData = (accountId) => {
+      // Only use broker data - do NOT fall back to public data when account is connected
       try {
         const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8081"
-        const wsUrl = API_URL.replace(/^http/, 'ws') + `/ws/${accountId}/prices`
+        const wsUrl = API_URL.replace(/^http/, 'ws') + `/api/ws/${accountId}/prices?symbol=${symbol}`
         
         const ws = new WebSocket(wsUrl)
         wsRef.current = ws
 
         ws.onopen = () => {
-          console.log('Connected to account-specific live prices')
+          console.log('Connected to account-specific live prices (broker data)')
           setIsConnected(true)
           setDataSource('account')
+          // Stop any public data polling if it was running
+          if (publicDataIntervalRef.current) {
+            clearInterval(publicDataIntervalRef.current)
+            publicDataIntervalRef.current = null
+          }
         }
 
         ws.onmessage = (event) => {
@@ -228,8 +302,8 @@ function AlwaysLiveChart({
             const tick = JSON.parse(event.data)
             
             if (tick.error) {
-              console.log('Account WebSocket error, falling back to public data')
-              connectPublicLiveData()
+              console.log('Account WebSocket error - broker data not available, will retry connection')
+              // Don't fall back to public data - just log the error
               return
             }
 
@@ -240,35 +314,50 @@ function AlwaysLiveChart({
         }
 
         ws.onerror = (error) => {
-          console.log('Account WebSocket error, falling back to public data')
-          connectPublicLiveData()
+          console.log('Account WebSocket error - broker connection issue')
+          // Don't fall back to public data when account is connected
         }
 
         ws.onclose = () => {
-          console.log('Account WebSocket disconnected, using public data')
-          connectPublicLiveData()
+          console.log('Account WebSocket disconnected - will attempt to reconnect')
+          // Don't fall back to public data - try to reconnect broker connection
+          if (isMounted && accountId) {
+            setTimeout(() => {
+              if (isMounted && accountId) {
+                connectAccountLiveData(accountId)
+              }
+            }, 2000)
+          }
         }
       } catch (e) {
-        console.log('Failed to connect to account WebSocket, using public data')
-        connectPublicLiveData()
+        console.log('Failed to connect to account WebSocket - broker may not be available')
+        // Don't fall back to public data when account is connected
       }
     }
 
     const connectPublicLiveData = () => {
-      // Connect to public market data WebSocket or use polling
+      // Only use public data when NO account is connected
       startPublicDataUpdates()
     }
-
+    
     const startPublicDataUpdates = () => {
-      // Poll public market data every 1-2 seconds
-      const pollInterval = setInterval(async () => {
-        if (!isMounted || !seriesRef.current) {
-          clearInterval(pollInterval)
+      // Only poll public market data if no account is connected
+      if (publicDataIntervalRef.current) {
+        clearInterval(publicDataIntervalRef.current)
+      }
+      
+      publicDataIntervalRef.current = setInterval(async () => {
+        if (!isMounted || !seriesRef.current || connectedAccountId) {
+          // Stop polling if account is connected
+          if (publicDataIntervalRef.current) {
+            clearInterval(publicDataIntervalRef.current)
+            publicDataIntervalRef.current = null
+          }
           return
         }
 
         try {
-          // Get real-time price from public API
+          // Get real-time price from public API (only when no account)
           const tickData = await api.getPublicMarketTick(symbol)
           if (tickData) {
             updateChartWithTick(tickData)
@@ -278,10 +367,7 @@ function AlwaysLiveChart({
         } catch (e) {
           console.log('Public data fetch error:', e)
         }
-      }, 1000) // Poll every second
-
-      // Clean up interval on unmount
-      return () => clearInterval(pollInterval)
+      }, 2000) // Poll every 2 seconds (reduced frequency to avoid rate limits)
     }
 
     const updateChartWithTick = (tick) => {
@@ -395,6 +481,11 @@ function AlwaysLiveChart({
         wsRef.current.close()
         wsRef.current = null
       }
+      // Clean up public data polling
+      if (publicDataIntervalRef.current) {
+        clearInterval(publicDataIntervalRef.current)
+        publicDataIntervalRef.current = null
+      }
       if (chartRef.current) {
         chartRef.current.remove()
         chartRef.current = null
@@ -408,6 +499,33 @@ function AlwaysLiveChart({
       setLastPrice(currentPrice)
     }
   }, [currentPrice])
+
+  // Handle context menu
+  const handleContextMenu = (e) => {
+    e.preventDefault()
+    setContextMenu({ show: true, x: e.clientX, y: e.clientY })
+  }
+
+  // Close context menu when clicking outside
+  useEffect(() => {
+    const handleClickOutside = () => {
+      setContextMenu({ show: false, x: 0, y: 0 })
+    }
+    if (contextMenu.show) {
+      document.addEventListener('click', handleClickOutside)
+      return () => document.removeEventListener('click', handleClickOutside)
+    }
+  }, [contextMenu.show])
+
+  // Toggle theme
+  const toggleTheme = () => {
+    const newTheme = theme === 'dark' ? 'light' : 'dark'
+    setTheme(newTheme)
+    if (onThemeChange) {
+      onThemeChange(newTheme)
+    }
+    setContextMenu({ show: false, x: 0, y: 0 })
+  }
 
   const getDataSourceInfo = () => {
     switch (dataSource) {
@@ -424,13 +542,17 @@ function AlwaysLiveChart({
 
   const sourceInfo = getDataSourceInfo()
 
+  const currentTheme = themes[theme] || themes.dark
+
   return (
     <div 
       ref={chartContainerRef} 
+      onContextMenu={handleContextMenu}
       style={{ 
         width: '100%', 
         height: '100%',
-        position: 'relative'
+        position: 'relative',
+        backgroundColor: currentTheme.background
       }}
     >
       {showControls && (
@@ -500,6 +622,28 @@ function AlwaysLiveChart({
           padding: '20px'
         }}>
           {error}
+        </div>
+      )}
+
+      {/* Context Menu */}
+      {contextMenu.show && (
+        <div 
+          className="chart-context-menu"
+          style={{
+            position: 'fixed',
+            left: `${contextMenu.x}px`,
+            top: `${contextMenu.y}px`,
+            zIndex: 10001
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="chart-context-menu-item"
+            onClick={toggleTheme}
+          >
+            <i className={`fa-solid ${theme === 'dark' ? 'fa-sun' : 'fa-moon'}`}></i>
+            <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
+          </div>
         </div>
       )}
     </div>

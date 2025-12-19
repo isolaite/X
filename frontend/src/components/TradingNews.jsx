@@ -126,8 +126,17 @@ const generateMockNews = (searchTerms, symbols) => {
 
 function TradingNews() {
   const [savedCharts, setSavedCharts] = useState(() => {
-    const saved = localStorage.getItem('savedCharts')
-    return saved ? JSON.parse(saved) : []
+    try {
+      const saved = localStorage.getItem('savedCharts')
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        console.log('TradingNews: Initialized quotes from cache:', parsed.length, 'pairs')
+        return parsed
+      }
+    } catch (e) {
+      console.error('Error reading cached quotes in TradingNews:', e)
+    }
+    return []
   })
   
   const [news, setNews] = useState([])

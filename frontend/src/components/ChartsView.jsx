@@ -233,6 +233,20 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
   // Store DOM state for fullscreen restoration
   const fullscreenStateRef = useRef({})
   const [contextMenu, setContextMenu] = useState({ show: false, x: 0, y: 0, chartId: null })
+  const [chartThemes, setChartThemes] = useState(() => {
+    // Load chart themes from localStorage
+    try {
+      const saved = localStorage.getItem('chartThemes')
+      return saved ? JSON.parse(saved) : {}
+    } catch {
+      return {}
+    }
+  }) // Store theme for each chart
+
+  // Persist chart themes to localStorage
+  useEffect(() => {
+    localStorage.setItem('chartThemes', JSON.stringify(chartThemes))
+  }, [chartThemes])
 
   // Save charts to database whenever they change (debounced)
   useEffect(() => {
@@ -463,6 +477,79 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
         )
       }
       })
+
+      // Force update fullscreen dimensions after state change
+      setTimeout(() => {
+        const fullscreenChart = document.querySelector('.chart-wrapper.fullscreen:not(.floating-chart-wrapper)')
+        if (fullscreenChart) {
+          // Force reflow
+          void fullscreenChart.offsetHeight
+
+          // Get header and messages elements
+          const header = document.querySelector('.topbar')
+          const messages = document.querySelector('.messages')
+
+          let topOffset = 0
+          let bottomOffset = 0
+
+          if (header) {
+            void header.offsetHeight
+            const headerRect = header.getBoundingClientRect()
+            // Use bottom of header as top offset
+            topOffset = headerRect.bottom
+            console.log(`Toggle - Header:`, {
+              top: headerRect.top,
+              bottom: headerRect.bottom,
+              height: headerRect.height,
+              topOffset
+            })
+          }
+
+          if (messages) {
+            const messagesRect = messages.getBoundingClientRect()
+            // Use actual height of messages element
+            bottomOffset = messagesRect.height || 40
+            console.log(`Toggle - Messages:`, {
+              top: messagesRect.top,
+              bottom: messagesRect.bottom,
+              height: messagesRect.height,
+              bottomOffset
+            })
+          }
+
+          // Get actual viewport dimensions using more reliable methods
+          const viewportWidth = Math.max(document.documentElement.clientWidth, window.innerWidth)
+          const viewportHeight = Math.max(document.documentElement.clientHeight, window.innerHeight)
+
+          // Calculate available height: viewport - header - footer
+          const availableHeight = viewportHeight - topOffset - bottomOffset
+
+          console.log(`Toggle fullscreen:`, {
+            viewport: `${viewportWidth}x${viewportHeight}`,
+            topOffset,
+            bottomOffset,
+            availableHeight,
+            calculation: `${viewportHeight} - ${topOffset} - ${bottomOffset} = ${availableHeight}`
+          })
+
+          // Apply positioning with !important to override all other styles
+          fullscreenChart.style.setProperty('position', 'fixed', 'important')
+          fullscreenChart.style.setProperty('top', `${topOffset}px`, 'important')
+          fullscreenChart.style.setProperty('left', '0px', 'important')
+          fullscreenChart.style.setProperty('width', `${viewportWidth}px`, 'important')
+          fullscreenChart.style.setProperty('height', `${availableHeight}px`, 'important')
+          fullscreenChart.style.setProperty('z-index', '10000', 'important')
+          fullscreenChart.style.setProperty('margin', '0px', 'important')
+          fullscreenChart.style.setProperty('padding', '0px', 'important')
+          fullscreenChart.style.setProperty('border-radius', '0px', 'important')
+          fullscreenChart.style.setProperty('box-sizing', 'border-box', 'important')
+          fullscreenChart.style.setProperty('overflow', 'hidden', 'important')
+
+          setTimeout(() => {
+            window.dispatchEvent(new Event('resize'))
+          }, 100)
+        }
+      }, 50)
     })
   }
 
@@ -779,6 +866,9 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
 
         const fullscreenChart = document.querySelector('.chart-wrapper.fullscreen:not(.floating-chart-wrapper)')
         if (fullscreenChart) {
+          // Force a reflow to get accurate measurements
+          void fullscreenChart.offsetHeight
+
           // Get header and messages elements
           const header = document.querySelector('.topbar')
           const messages = document.querySelector('.messages')
@@ -787,38 +877,65 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
           let topOffset = 0
           let bottomOffset = 0
 
-          // Get header height
+          // Get header height - force reflow first
           if (header) {
+            void header.offsetHeight
             const headerRect = header.getBoundingClientRect()
+            // Use bottom of header as top offset
             topOffset = headerRect.bottom
+            console.log(`Update - Header:`, {
+              top: headerRect.top,
+              bottom: headerRect.bottom,
+              height: headerRect.height,
+              topOffset
+            })
           }
 
-          // Get messages height (tabs are always 40px)
+          // Get messages height
           if (messages) {
-            bottomOffset = 40 // Messages tabs height
+            const messagesRect = messages.getBoundingClientRect()
+            // Use actual height of messages element
+            bottomOffset = messagesRect.height || 40
+            console.log(`Update - Messages:`, {
+              top: messagesRect.top,
+              bottom: messagesRect.bottom,
+              height: messagesRect.height,
+              bottomOffset
+            })
           }
 
-          // Use viewport width and calculate height based on available space
-          const viewportWidth = window.innerWidth
-          const availableHeight = window.innerHeight - topOffset - bottomOffset
+          // Get actual viewport dimensions using more reliable methods
+          const viewportWidth = Math.max(document.documentElement.clientWidth, window.innerWidth)
+          const viewportHeight = Math.max(document.documentElement.clientHeight, window.innerHeight)
+
+          // Calculate available height: viewport - header - footer
+          const availableHeight = viewportHeight - topOffset - bottomOffset
+
+          console.log(`Update fullscreen:`, {
+            viewport: `${viewportWidth}x${viewportHeight}`,
+            topOffset,
+            bottomOffset,
+            availableHeight,
+            calculation: `${viewportHeight} - ${topOffset} - ${bottomOffset} = ${availableHeight}`
+          })
 
           // Apply fullscreen dimensions with setProperty to use !important
           fullscreenChart.style.setProperty('position', 'fixed', 'important')
           fullscreenChart.style.setProperty('top', `${topOffset}px`, 'important')
-          fullscreenChart.style.setProperty('left', '0', 'important')
+          fullscreenChart.style.setProperty('left', '0px', 'important')
           fullscreenChart.style.setProperty('width', `${viewportWidth}px`, 'important')
           fullscreenChart.style.setProperty('height', `${availableHeight}px`, 'important')
           fullscreenChart.style.setProperty('z-index', '10000', 'important')
-          fullscreenChart.style.setProperty('margin', '0', 'important')
-          fullscreenChart.style.setProperty('padding', '0', 'important')
-          fullscreenChart.style.setProperty('border-radius', '0', 'important')
-
-          console.log(`Fullscreen chart dimensions: ${viewportWidth}x${availableHeight}, top: ${topOffset}px, bottom offset: ${bottomOffset}px`)
+          fullscreenChart.style.setProperty('margin', '0px', 'important')
+          fullscreenChart.style.setProperty('padding', '0px', 'important')
+          fullscreenChart.style.setProperty('border-radius', '0px', 'important')
+          fullscreenChart.style.setProperty('box-sizing', 'border-box', 'important')
+          fullscreenChart.style.setProperty('overflow', 'hidden', 'important')
 
           // Trigger a resize event to ensure the chart resizes properly
           setTimeout(() => {
             window.dispatchEvent(new Event('resize'))
-          }, 50)
+          }, 100)
         }
       })
     }
@@ -894,6 +1011,11 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
     updateChartSize(resizeRef.current.chartId, {
       width: `${newWidth}px`,
       height: `${newHeight}px`
+    })
+
+    // Trigger resize event to notify chart components
+    requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'))
     })
   }, [updateChartSize])
 
@@ -1026,6 +1148,16 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
     setContextMenu({ show: false, x: 0, y: 0, chartId: null })
   }
 
+  const toggleChartTheme = () => {
+    if (contextMenu.chartId) {
+      setChartThemes(prev => ({
+        ...prev,
+        [contextMenu.chartId]: prev[contextMenu.chartId] === 'dark' ? 'light' : 'dark'
+      }))
+    }
+    setContextMenu({ show: false, x: 0, y: 0, chartId: null })
+  }
+
   // Close context menu when clicking outside
   useEffect(() => {
     const handleClickOutside = () => {
@@ -1053,7 +1185,20 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
   const [selectedCharts, setSelectedCharts] = useState([]) // For multi-select
   const [isAddingCharts, setIsAddingCharts] = useState(false) // Prevent multiple simultaneous adds
   // Load user quotes from database (these are the market quotes user selected)
-  const [savedCharts, setSavedCharts] = useState([])
+  // Initialize from localStorage cache first for instant display
+  const [savedCharts, setSavedCharts] = useState(() => {
+    try {
+      const cached = localStorage.getItem('savedCharts')
+      if (cached) {
+        const parsed = JSON.parse(cached)
+        console.log('ChartsView: Initialized quotes from cache:', parsed.length, 'pairs')
+        return parsed
+      }
+    } catch (e) {
+      console.error('Error reading cached quotes in ChartsView:', e)
+    }
+    return []
+  })
   const [quotesLoaded, setQuotesLoaded] = useState(false)
 
   // Load user quotes from API on mount
@@ -1061,16 +1206,22 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
     const loadQuotes = async () => {
       try {
         const quotes = await api.getUserQuotes()
-        setSavedCharts(quotes)
-        // Also update localStorage for backward compatibility
-        localStorage.setItem('savedCharts', JSON.stringify(quotes))
+        console.log('ChartsView: Quotes loaded from API:', quotes.length, 'pairs')
+        if (Array.isArray(quotes)) {
+          setSavedCharts(quotes)
+          // Update localStorage cache
+          localStorage.setItem('savedCharts', JSON.stringify(quotes))
+          localStorage.setItem('savedCharts_timestamp', Date.now().toString())
+        }
       } catch (error) {
-        console.error('Error loading user quotes:', error)
+        console.error('Error loading user quotes in ChartsView:', error)
         // Fallback to localStorage if API fails
         const saved = localStorage.getItem('savedCharts')
         if (saved) {
           try {
-            setSavedCharts(JSON.parse(saved))
+            const parsed = JSON.parse(saved)
+            setSavedCharts(parsed)
+            console.log('ChartsView: Using cached quotes due to API error')
           } catch (e) {
             console.error('Error loading quotes from localStorage:', e)
           }
@@ -1088,8 +1239,11 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
       // Reload from API to ensure we have the latest data
       try {
         const quotes = await api.getUserQuotes()
-        setSavedCharts(quotes)
-        localStorage.setItem('savedCharts', JSON.stringify(quotes))
+        if (Array.isArray(quotes)) {
+          setSavedCharts(quotes)
+          localStorage.setItem('savedCharts', JSON.stringify(quotes))
+          localStorage.setItem('savedCharts_timestamp', Date.now().toString())
+        }
       } catch (error) {
         console.error('Error reloading quotes:', error)
         // Fallback to localStorage
@@ -1464,7 +1618,7 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div 
+          <div
             className="chart-context-menu-item"
             onClick={(e) => {
               e.stopPropagation()
@@ -1476,6 +1630,13 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
           >
             <i className="fa-solid fa-chart-line"></i>
             <span>Manage Indicators</span>
+          </div>
+          <div
+            className="chart-context-menu-item"
+            onClick={toggleChartTheme}
+          >
+            <i className={`fa-solid ${(chartThemes[contextMenu.chartId] || 'dark') === 'dark' ? 'fa-sun' : 'fa-moon'}`}></i>
+            <span>{(chartThemes[contextMenu.chartId] || 'dark') === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
           </div>
           <div 
             className="chart-context-menu-item"
@@ -1646,19 +1807,21 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                 {/* Buttons in header when NOT fullscreen */}
                 <div className="chart-controls">
                   <button
-                    className="chart-btn"
+                    className="chart-btn chart-btn-indicators"
                     onClick={(e) => {
                       e.stopPropagation()
                       toggleIndicators(chart.id, chart.symbol)
                     }}
                     title="Manage Indicators"
+                    aria-label="Indicators"
                   >
-                    <i className="fa-solid fa-chart-line"></i>
+                    <i className="fa-solid fa-chart-column"></i>
                   </button>
                   <button
-                    className="chart-btn"
+                    className="chart-btn chart-btn-fullscreen"
                     onClick={() => toggleFullscreen(chart.id)}
                     title="Fullscreen"
+                    aria-label="Fullscreen"
                   >
                     <i className="fa-solid fa-expand"></i>
                   </button>
@@ -1666,8 +1829,9 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                     className="chart-btn chart-btn-close"
                     onClick={() => removeChart(chart.id)}
                     title="Close Chart"
+                    aria-label="Close"
                   >
-                    <i className="fa-solid fa-times"></i>
+                    <i className="fa-solid fa-xmark"></i>
                   </button>
                 </div>
               </div>
@@ -1676,6 +1840,7 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                     <Chart
                       accountId={accountId}
                       symbol={String(chart.symbol || 'XAUUSD')}
+                      theme={chartThemes[chart.id] || 'dark'}
                       fullscreen={chart.isFullscreen}
                     />
               {/* Overlay controls only when fullscreen */}
@@ -1684,19 +1849,21 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                   <span className="chart-symbol-overlay">{String(chart.symbol || '')}</span>
                   <div className="chart-overlay-buttons">
                     <button
-                      className="chart-btn-overlay"
+                      className="chart-btn-overlay chart-btn-indicators"
                       onClick={(e) => {
                         e.stopPropagation()
                         toggleIndicators(chart.id, chart.symbol)
                       }}
                       title="Manage Indicators"
+                      aria-label="Indicators"
                     >
-                      <i className="fa-solid fa-chart-line"></i>
+                      <i className="fa-solid fa-chart-column"></i>
                     </button>
                     <button
-                      className="chart-btn-overlay"
+                      className="chart-btn-overlay chart-btn-minimize"
                       onClick={() => toggleFullscreen(chart.id)}
                       title="Minimize"
+                      aria-label="Minimize"
                     >
                       <i className="fa-solid fa-compress"></i>
                     </button>
@@ -1704,8 +1871,9 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                       className="chart-btn-overlay chart-btn-close"
                       onClick={() => removeChart(chart.id)}
                       title="Close Chart"
+                      aria-label="Close"
                     >
-                      <i className="fa-solid fa-times"></i>
+                      <i className="fa-solid fa-xmark"></i>
                     </button>
                   </div>
                 </div>

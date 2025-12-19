@@ -73,6 +73,7 @@ export const api = {
   closeBuys: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_buys`, { method: "POST" }),
   closeSells: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_sells`, { method: "POST" }),
   closeAll: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_all`, { method: "POST" }),
+  closePosition: (id, ticket) => request(`/api/accounts/${encodeURIComponent(id)}/close_position/${encodeURIComponent(ticket)}`, { method: "POST" }),
   silentToggle: (id) => request(`/api/accounts/${encodeURIComponent(id)}/silent_toggle`, { method: "POST" }),
   resetDefaults: (id) => request(`/api/accounts/${encodeURIComponent(id)}/reset_defaults`, { method: "POST" }),
   directionOverride: (payload) =>
@@ -236,6 +237,43 @@ export const api = {
         throw error
       }
     },
+
+    // Cleared trades endpoints
+    saveClearedTrades: async (accountId, ticketIds, tradeType) => {
+      try {
+        return await request("/api/user/preferences/cleared-trades", {
+          method: "POST",
+          body: JSON.stringify({
+            account_id: accountId,
+            ticket_ids: ticketIds,
+            trade_type: tradeType
+          })
+        })
+      } catch (error) {
+        console.error("Save cleared trades error:", error)
+        throw error
+      }
+    },
+
+    getClearedTrades: async (accountId, tradeType) => {
+      try {
+        return await request(`/api/user/preferences/cleared-trades/${accountId}/${tradeType}`)
+      } catch (error) {
+        console.error("Get cleared trades error:", error)
+        throw error
+      }
+    },
+
+    restoreClearedTrades: async (accountId, tradeType) => {
+      try {
+        return await request(`/api/user/preferences/cleared-trades/${accountId}/${tradeType}`, {
+          method: "DELETE"
+        })
+      } catch (error) {
+        console.error("Restore cleared trades error:", error)
+        throw error
+      }
+    },
     getUserSettings: async () => {
       try {
         const response = await request("/api/user/settings")
@@ -289,9 +327,12 @@ export const api = {
   },
   
   // Trade history endpoints
-  getTradeHistory: async (accountId, days = 30) => {
+  getTradeHistory: async (accountId, days = 30, forceRefresh = false) => {
     try {
       const params = new URLSearchParams({ days: days.toString() })
+      if (forceRefresh) {
+        params.append('force_refresh', 'true')
+      }
       return await request(`/api/accounts/${accountId}/trades/history?${params}`)
     } catch (error) {
       console.error("Get trade history error:", error)

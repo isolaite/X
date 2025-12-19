@@ -19,30 +19,110 @@ const TRADING_PAIRS = [
 function Quotes({ onAddChart }) {
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedCategory, setSelectedCategory] = useState(null)
-  const [savedCharts, setSavedCharts] = useState([])
+  // Initialize from localStorage cache first for instant display
+  const [savedCharts, setSavedCharts] = useState(() => {
+    try {
+      const cached = localStorage.getItem('savedCharts')
+      if (cached) {
+        const parsed = JSON.parse(cached)
+        console.log('Quotes: Initialized from cache:', parsed.length, 'pairs')
+        return parsed
+      }
+    } catch (e) {
+      console.error('Error reading cached quotes:', e)
+    }
+    return []
+  })
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+
+  const loadQuotes = async (isRetry = false) => {
+    setLoading(true)
+    setError(null)
+
+    try {
+      // Add a small delay to ensure authentication is fully set up
+      if (!isRetry) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+
+      const quotes = await api.getUserQuotes()
+      console.log('Quotes loaded from API:', quotes.length, 'pairs')
+      
+      // Only update if we got quotes or if the API explicitly returned an empty array
+      // This ensures we don't overwrite cached quotes with empty data
+      if (Array.isArray(quotes)) {
+        setSavedCharts(quotes)
+        // Update localStorage cache
+        localStorage.setItem('savedCharts', JSON.stringify(quotes))
+        // Store timestamp for cache validation
+        localStorage.setItem('savedCharts_timestamp', Date.now().toString())
+        window.dispatchEvent(new Event('savedChartsUpdated'))
+        console.log('Quotes cached successfully')
+      } else {
+        console.warn('API returned invalid quotes format:', quotes)
+        // Keep existing cached quotes if API returns invalid data
+        const cached = localStorage.getItem('savedCharts')
+        if (cached) {
+          const parsed = JSON.parse(cached)
+          setSavedCharts(parsed)
+          console.log('Kept cached quotes due to invalid API response')
+        }
+      }
+    } catch (error) {
+      console.error('Error loading user quotes:', error)
+      
+      // Try to reload after a delay in case it was a timing issue
+      if (!isRetry) {
+        setTimeout(() => loadQuotes(true), 1000)
+        // Don't set error on first retry - show loading state
+        return
+      } else {
+        // On retry failure, use cached data if available
+        const saved = localStorage.getItem('savedCharts')
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved)
+            console.log('Using localStorage fallback:', parsed.length, 'pairs')
+            setSavedCharts(parsed)
+            setError('Using cached quotes (API unavailable)')
+          } catch (parseError) {
+            console.error('Error parsing localStorage:', parseError)
+            setError('Unable to load quotes. Please refresh the page.')
+          }
+        } else {
+          setError('Unable to load quotes. Please check your connection.')
+        }
+      }
+    } finally {
+      setLoading(false)
+    }
+  }
 
   // Load user quotes from database on mount
   useEffect(() => {
-    const loadQuotes = async () => {
-      try {
-        const quotes = await api.getUserQuotes()
-        setSavedCharts(quotes)
-        // Also update localStorage for backward compatibility
-        localStorage.setItem('savedCharts', JSON.stringify(quotes))
-        window.dispatchEvent(new Event('savedChartsUpdated'))
-      } catch (error) {
-        console.error('Error loading user quotes:', error)
-        // Fallback to localStorage if API fails
-        const saved = localStorage.getItem('savedCharts')
-        if (saved) {
-          setSavedCharts(JSON.parse(saved))
+    loadQuotes()
+  }, [])
+
+  // Refresh quotes when window regains focus (user might have changed quotes in another tab)
+  useEffect(() => {
+    const handleFocus = () => {
+      // Only refresh if cache is older than 30 seconds
+      const cacheTimestamp = localStorage.getItem('savedCharts_timestamp')
+      if (cacheTimestamp) {
+        const age = Date.now() - parseInt(cacheTimestamp, 10)
+        if (age > 30000) { // 30 seconds
+          console.log('Quotes cache is stale, refreshing...')
+          loadQuotes()
         }
-      } finally {
-        setLoading(false)
+      } else {
+        // No timestamp means cache might be from old version, refresh anyway
+        loadQuotes()
       }
     }
-    loadQuotes()
+
+    window.addEventListener('focus', handleFocus)
+    return () => window.removeEventListener('focus', handleFocus)
   }, [])
 
   // Listen for updates from other components
@@ -84,9 +164,11 @@ function Quotes({ onAddChart }) {
         // Update state with the new quote
         const updated = [...savedCharts, symbol]
         setSavedCharts(updated)
-        // Update localStorage for backward compatibility
+        // Update localStorage cache
         localStorage.setItem('savedCharts', JSON.stringify(updated))
+        localStorage.setItem('savedCharts_timestamp', Date.now().toString())
         window.dispatchEvent(new Event('savedChartsUpdated'))
+        console.log('Quote cached after adding:', symbol)
       } catch (error) {
         console.error('Error adding quote:', error)
         // Show error to user
@@ -102,15 +184,18 @@ function Quotes({ onAddChart }) {
       await api.removeUserQuote(symbol)
       const updated = savedCharts.filter(s => s !== symbol)
       setSavedCharts(updated)
-      // Update localStorage for backward compatibility
+      // Update localStorage cache
       localStorage.setItem('savedCharts', JSON.stringify(updated))
+      localStorage.setItem('savedCharts_timestamp', Date.now().toString())
       window.dispatchEvent(new Event('savedChartsUpdated'))
+      console.log('Quote cached after removing:', symbol)
     } catch (error) {
       console.error('Error removing quote:', error)
       // Still update UI on error (optimistic update)
       const updated = savedCharts.filter(s => s !== symbol)
       setSavedCharts(updated)
       localStorage.setItem('savedCharts', JSON.stringify(updated))
+      localStorage.setItem('savedCharts_timestamp', Date.now().toString())
     }
   }
 
@@ -123,6 +208,18 @@ function Quotes({ onAddChart }) {
     <div className="quotes-page">
       <div className="quotes-header">
         <h2>Market Quotes</h2>
+        {error && (
+          <div className="quotes-error">
+            <span className="quotes-error-text">{error}</span>
+            <button
+              className="quotes-refresh-btn"
+              onClick={() => loadQuotes()}
+              disabled={loading}
+            >
+              {loading ? 'Loading...' : 'Retry'}
+            </button>
+          </div>
+        )}
         <div className="quotes-search">
           <input
             type="text"

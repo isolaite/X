@@ -3,11 +3,18 @@ import { api } from '../api'
 
 function TradeList({ trades, accountId, onAction }) {
   // Map MT5/cTrader position types to direction strings
-  const buyTrades = trades.filter(t => {
+  // Sort by open time (most recent first)
+  const sortedTrades = [...(trades || [])].sort((a, b) => {
+    const timeA = a.open_time || a.openTime || 0
+    const timeB = b.open_time || b.openTime || 0
+    return new Date(timeB) - new Date(timeA) // Most recent first
+  })
+  
+  const buyTrades = sortedTrades.filter(t => {
     const direction = t.type === 0 || t.direction === 'BUY' || t.type === 'BUY'
     return direction
   })
-  const sellTrades = trades.filter(t => {
+  const sellTrades = sortedTrades.filter(t => {
     const direction = t.type === 1 || t.direction === 'SELL' || t.type === 'SELL'
     return direction
   })
@@ -50,14 +57,17 @@ function TradeList({ trades, accountId, onAction }) {
         <div className="trade-section-header">
           {buyTrades.length > 0 ? `${buyTrades.length} BUY trades` : 'No BUY trades'}
         </div>
-        {buyTrades.length === 0 && (
+        {buyTrades.length === 0 ? (
           <div className="empty-trades">
             No BUY trades
           </div>
+        ) : (
+          <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
+            {buyTrades.map(trade => (
+              <TradeItem key={trade.ticket} trade={trade} />
+            ))}
+          </div>
         )}
-        {buyTrades.map(trade => (
-          <TradeItem key={trade.ticket} trade={trade} />
-        ))}
       </div>
 
       {/* Current Price Display */}
@@ -69,14 +79,17 @@ function TradeList({ trades, accountId, onAction }) {
 
       {/* Sell Trades Section */}
       <div style={{ marginTop: '16px' }}>
-        {sellTrades.length === 0 && (
+        {sellTrades.length === 0 ? (
           <div className="empty-trades">
             No SELL trades
           </div>
+        ) : (
+          <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
+            {sellTrades.map(trade => (
+              <TradeItem key={trade.ticket} trade={trade} />
+            ))}
+          </div>
         )}
-        {sellTrades.map(trade => (
-          <TradeItem key={trade.ticket} trade={trade} />
-        ))}
       </div>
 
       {/* Action Buttons */}

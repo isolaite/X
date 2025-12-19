@@ -194,15 +194,30 @@ function App() {
     })
   }, [authed])
 
+  // Track if WebSocket is connected - if so, disable polling
+  const wsConnectedRef = useRef(false)
+  
   useEffect(() => {
     if (!authed || !currentAccount) return
+    
+    // Load immediately
     loadAccountInfo()
     loadTrades()
-    // Poll every 15 seconds instead of 2 seconds to reduce connection spam
+    
+    // Only poll if WebSocket is not connected (fallback)
     const interval = setInterval(() => {
-      loadAccountInfo()
-      loadTrades()
-    }, 15000)
+      // Skip polling if WebSocket is connected
+      if (wsConnectedRef.current) {
+        return
+      }
+      
+      loadTrades(true) // Update trades more frequently (skip if WS connected)
+      // Update account info less frequently (every 5 seconds) to reduce load
+      if (Date.now() % 5000 < 1000) {
+        loadAccountInfo()
+      }
+    }, 1000) // 1 second for trades
+    
     return () => clearInterval(interval)
   }, [authed, currentAccount])
 
@@ -245,8 +260,14 @@ function App() {
     }
   }
 
-  const loadTrades = async () => {
+  const loadTrades = async (skipIfWsConnected = false) => {
     if (!currentAccount) return
+    
+    // Skip if WebSocket is connected and this is a regular poll (not a manual refresh)
+    if (skipIfWsConnected && wsConnectedRef.current) {
+      return
+    }
+    
     try {
       const tradesData = await api.listTrades(currentAccount.id)
       setTrades(tradesData)
@@ -265,6 +286,85 @@ function App() {
       console.error('Failed to load trades:', error)
     }
   }
+
+  // WebSocket connection for real-time trade updates
+  useEffect(() => {
+    if (!authed || !currentAccount) return
+
+    const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8081"
+    const wsUrl = API_URL.replace(/^http/, 'ws') + `/api/ws/${currentAccount.id}/trades`
+    
+    let ws = null
+    let reconnectTimeout = null
+    let isConnecting = false
+
+    const connectWebSocket = () => {
+      if (isConnecting) return
+      isConnecting = true
+
+      try {
+        ws = new WebSocket(wsUrl)
+        
+        ws.onopen = () => {
+          console.log('WebSocket trades connected - disabling polling')
+          isConnecting = false
+          wsConnectedRef.current = true // Mark WebSocket as connected
+        }
+
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data)
+            if (data.error) {
+              console.error('WebSocket trades error:', data.error)
+              // Fall back to polling if WebSocket fails
+              return
+            }
+            if (data.trades) {
+              setTrades(data.trades)
+              // Extract current price from trades
+              if (data.trades.length > 0) {
+                const latestTrade = data.trades[0]
+                setCurrentPrice(latestTrade.price_current || latestTrade.price_open)
+              }
+            }
+          } catch (e) {
+            console.error('Error parsing WebSocket trades message:', e)
+          }
+        }
+
+        ws.onerror = (error) => {
+          console.error('WebSocket trades error:', error)
+          isConnecting = false
+          wsConnectedRef.current = false // Mark as disconnected, enable polling
+          // Fall back to polling
+        }
+
+        ws.onclose = () => {
+          console.log('WebSocket trades disconnected, will reconnect...')
+          isConnecting = false
+          wsConnectedRef.current = false // Mark as disconnected, enable polling
+          // Reconnect after 2 seconds
+          reconnectTimeout = setTimeout(connectWebSocket, 2000)
+        }
+      } catch (error) {
+        console.error('Failed to create WebSocket trades connection:', error)
+        isConnecting = false
+        wsConnectedRef.current = false // Mark as disconnected, enable polling
+        // Fall back to polling
+      }
+    }
+
+    connectWebSocket()
+
+    return () => {
+      if (reconnectTimeout) {
+        clearTimeout(reconnectTimeout)
+      }
+      if (ws) {
+        ws.close()
+      }
+    }
+  }, [authed, currentAccount])
 
   const handleLogout = () => {
     setAuthed(false)
@@ -324,6 +424,30 @@ function App() {
   }
   
   if (!authed) {
+    // Allow access to Settings page even without authentication for non-trading settings like dark mode
+    if (activeTab === 'Settings') {
+      return (
+        <div className="app">
+          <Header
+            currentAccount={null}
+            accounts={[]}
+            onAccountChange={() => {}}
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
+            accountInfo={null}
+            onRefresh={() => {}}
+            isRefreshing={false}
+            onLogout={() => {}}
+          />
+          <Settings
+            accountId={null}
+            accountInfo={null}
+            onBack={() => setActiveTab('Home')}
+            onRefresh={() => {}}
+          />
+        </div>
+      )
+    }
     return <Login onLogin={handleLogin} error={error} />
   }
 
@@ -420,17 +544,12 @@ function App() {
         </div>
       )}
 
-      {activeTab === 'Charts' && !currentAccount && (
-        <div className="card">
-          <div className="muted" style={{ padding: '40px', textAlign: 'center' }}>
-            Please select an account from above to view charts.
-          </div>
-        </div>
-      )}
 
       <Messages 
         accountId={currentAccount?.id} 
         trades={trades}
+        accountInfo={accountInfo}
+        symbol={currentAccount ? (localStorage.getItem('tradePageSymbol') || 'XAUUSD') : 'XAUUSD'}
         onCloseTrade={async (action) => {
           if (!currentAccount) return
           try {

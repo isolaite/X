@@ -200,6 +200,58 @@ def save_trade_page_settings(user_id: int, symbol: str, indicators: List[str]) -
         logger.error(f"Error saving trade page settings: {e}")
         return False
 
+# ========== Cleared Trades ==========
+
+def save_cleared_trades(user_id: int, account_id: str, ticket_ids: List[int], trade_type: str) -> bool:
+    """Save cleared/hidden trades for a user/account."""
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                # Insert cleared trades (using ON CONFLICT to avoid duplicates)
+                for ticket_id in ticket_ids:
+                    cur.execute("""
+                        INSERT INTO user_prefs.cleared_trades 
+                        (user_id, account_id, trade_ticket, trade_type)
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (user_id, account_id, trade_ticket, trade_type) DO NOTHING
+                    """, (user_id, account_id, ticket_id, trade_type))
+                conn.commit()
+                return True
+    except Exception as e:
+        logger.error(f"Error saving cleared trades: {e}")
+        return False
+
+def get_cleared_trades(user_id: int, account_id: str, trade_type: str) -> List[int]:
+    """Get list of cleared/hidden trade ticket IDs for a user/account."""
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT trade_ticket
+                    FROM user_prefs.cleared_trades
+                    WHERE user_id = %s AND account_id = %s AND trade_type = %s
+                """, (user_id, account_id, trade_type))
+                results = cur.fetchall()
+                return [row[0] for row in results]
+    except Exception as e:
+        logger.error(f"Error getting cleared trades: {e}")
+        return []
+
+def clear_cleared_trades(user_id: int, account_id: str, trade_type: str) -> bool:
+    """Clear all cleared trades for a user/account (restore all trades)."""
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    DELETE FROM user_prefs.cleared_trades
+                    WHERE user_id = %s AND account_id = %s AND trade_type = %s
+                """, (user_id, account_id, trade_type))
+                conn.commit()
+                return True
+    except Exception as e:
+        logger.error(f"Error clearing cleared trades: {e}")
+        return False
+
 def get_trade_page_settings(user_id: int) -> Dict:
     """Get trade page settings."""
     try:

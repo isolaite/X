@@ -1128,8 +1128,8 @@ body {
   flex-direction: column;
   position: relative;
   /* Width is set inline via chart.size.width - allows dynamic sizing */
-  min-width: 400px; /* Increased to ensure axes are always visible */
-  min-height: 300px; /* Increased to ensure time axis is visible */
+  min-width: 350px; /* Reduced to allow better filling */
+  min-height: 250px; /* Reduced to allow better filling */
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
   /* Remove transition for instant fullscreen toggle */
   z-index: 1; /* Lower z-index for non-fullscreen charts */
@@ -1162,6 +1162,9 @@ body {
 
 .chart-wrapper.fullscreen .chart-content {
   background: var(--card-bg);
+  height: 100% !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
 }
 
 .chart-header {
@@ -1188,50 +1191,82 @@ body {
 }
 
 .chart-btn {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--card-bg);
   border: 1px solid var(--border-color);
-  color: var(--text-color);
-  width: 28px;
-  height: 28px;
-  border-radius: 4px;
+  color: var(--text-secondary);
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   transition: all 0.2s;
-  font-size: 12px;
+  font-size: 14px;
   padding: 0;
-  opacity: 0.8;
+  opacity: 1;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  position: relative;
 }
 
 .chart-btn:hover {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: #9ca3af;
-  color: var(--text-color);
-  opacity: 1;
-  transform: scale(1.05);
+  background: var(--hover-bg);
+  border-color: var(--border-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.15);
+}
+
+.chart-btn-indicators {
+  color: #6366f1;
+}
+
+.chart-btn-indicators:hover {
+  background: rgba(99, 102, 241, 0.1);
+  color: #4f46e5;
+}
+
+.chart-btn-fullscreen {
+  color: #6366f1;
+}
+
+.chart-btn-fullscreen:hover {
+  background: rgba(99, 102, 241, 0.1);
+  color: #4f46e5;
+}
+
+.chart-btn-close {
+  color: #ef4444;
 }
 
 .chart-btn-close:hover {
-  background: #fee2e2;
-  border-color: #fca5a5;
+  background: rgba(239, 68, 68, 0.1);
   color: #dc2626;
-  opacity: 1;
+}
+
+.chart-btn i {
+  color: var(--text-color) !important; /* Ensure icons are always visible */
+  font-size: 14px;
+  line-height: 1;
+  display: block;
 }
 
 .chart-content {
   flex: 1;
   position: relative;
-  min-height: 250px; /* Ensure enough space for time axis */
-  min-width: 350px; /* Ensure enough space for price axis */
+  min-height: 200px; /* Reduced minimum to allow better filling */
+  min-width: 300px; /* Reduced minimum to allow better filling */
   overflow: hidden;
+  /* Background will be set by chart component based on theme */
 }
 
 .chart-content > div {
   width: 100% !important;
   height: 100% !important;
-  min-width: 350px; /* Ensure chart canvas respects minimum width */
-  min-height: 250px; /* Ensure chart canvas respects minimum height */
+  min-width: 300px; /* Ensure chart canvas respects minimum width */
+  min-height: 200px; /* Ensure chart canvas respects minimum height */
+  margin: 0 !important;
+  padding: 0 !important;
+  box-sizing: border-box !important;
 }
 
 .chart-overlay-controls {
@@ -1239,12 +1274,17 @@ body {
   top: 8px;
   right: 8px;
   padding: 0;
-  z-index: 10003; /* Above charts and trade controllers */
+  z-index: 10003; /* Above charts and trade controllers, but below messages popup (10004+) */
   display: flex;
   align-items: center;
   gap: 8px;
   pointer-events: none;
   /* No background - completely transparent */
+}
+
+/* Lower chart overlay controls when messages popup is open */
+body:has(.messages-popup-backdrop) .chart-overlay-controls {
+  z-index: 1; /* Below popup backdrop */
 }
 
 .chart-symbol-overlay {
@@ -1266,36 +1306,63 @@ body {
 }
 
 .chart-btn-overlay {
-  background: rgba(255, 255, 255, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  color: #374151;
-  width: 32px;
-  height: 32px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  width: 36px;
+  height: 36px;
   border-radius: 6px;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   transition: all 0.15s ease;
-  font-size: 13px;
+  font-size: 16px;
   backdrop-filter: blur(4px);
   z-index: 10003;
   position: relative;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
 }
 
 .chart-btn-overlay:hover {
-  background: rgba(255, 255, 255, 1);
-  border-color: #9ca3af;
-  color: #111827;
-  transform: scale(1.05);
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
+  background: var(--hover-bg);
+  border-color: var(--border-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.2);
+}
+
+.chart-btn-overlay.chart-btn-indicators {
+  color: #6366f1;
+}
+
+.chart-btn-overlay.chart-btn-indicators:hover {
+  background: rgba(99, 102, 241, 0.15);
+  color: #4f46e5;
+}
+
+.chart-btn-overlay.chart-btn-minimize {
+  color: #6366f1;
+}
+
+.chart-btn-overlay.chart-btn-minimize:hover {
+  background: rgba(99, 102, 241, 0.15);
+  color: #4f46e5;
+}
+
+.chart-btn-overlay.chart-btn-close {
+  color: #ef4444;
 }
 
 .chart-btn-overlay.chart-btn-close:hover {
-  background: #fee2e2;
-  border-color: #fca5a5;
+  background: rgba(239, 68, 68, 0.15);
   color: #dc2626;
+}
+
+.chart-btn-overlay i {
+  color: var(--text-color) !important; /* Ensure icons are always visible */
+  font-size: 16px;
+  line-height: 1;
+  display: block;
 }
 
 .chart-resize-handle {
@@ -1613,18 +1680,57 @@ body {
 }
 
 .quotes-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
   margin-bottom: 24px;
-  gap: 20px;
 }
 
 .quotes-header h2 {
   font-size: 24px;
   font-weight: 600;
   color: var(--text-color);
-  margin: 0;
+  margin: 0 0 10px 0;
+}
+
+.quotes-header-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.quotes-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.2);
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.quotes-error-text {
+  color: #dc2626;
+  flex: 1;
+}
+
+.quotes-refresh-btn {
+  background: #dc2626;
+  color: white;
+  border: none;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.quotes-refresh-btn:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.quotes-refresh-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .quotes-search {
@@ -1892,6 +1998,19 @@ body {
   background: #2563eb;
 }
 
+/* Messages popup backdrop - dims the screen except header */
+.messages-popup-backdrop {
+  position: fixed;
+  top: 60px; /* Start below header (adjust based on header height) */
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: 10004; /* Above chart overlay controls (10003), below pop-up content */
+  pointer-events: auto;
+  backdrop-filter: blur(2px);
+}
+
 /* Messages popup modal */
 .messages-popup-overlay {
   position: fixed;
@@ -1899,14 +2018,14 @@ body {
   left: 0;
   right: 0;
   bottom: 40px; /* Stop at tabs, don't cover them */
-  background: rgba(0, 0, 0, 0.3);
-  z-index: 10002; /* Above fullscreen charts (10000) and locked charts (10001), below tabs (10003) */
+  background: transparent; /* No background here, backdrop handles it */
+  z-index: 10005; /* Above backdrop */
   display: flex;
   align-items: flex-end;
   justify-content: center;
   padding-bottom: 0;
   transition: none; /* No transitions for instant switching */
-  pointer-events: auto; /* Allow clicks on overlay to close popup */
+  pointer-events: none; /* Allow clicks through to backdrop, except popup */
 }
 
 /* Allow clicks through overlay to elements below, except the popup itself */
@@ -1924,9 +2043,149 @@ body {
   display: flex;
   flex-direction: column;
   box-shadow: 0 -4px 12px var(--shadow);
-  z-index: 10002; /* Above fullscreen charts (10000) and locked charts (10001) */
+  z-index: 10005; /* Above backdrop (10004) */
   color: var(--text-color);
   transition: none; /* No transitions for instant switching */
+  pointer-events: auto; /* Allow clicks on popup */
+}
+
+/* Mini Chart and Trade Controls Container */
+.messages-popup-mini-chart-container {
+  position: fixed;
+  top: 70px; /* Below header */
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10006; /* Above popup */
+  pointer-events: none; /* Allow clicks through except on content */
+  max-width: 1200px;
+  width: calc(100% - 40px);
+}
+
+.messages-popup-mini-chart-wrapper {
+  display: flex;
+  gap: 16px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 12px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  pointer-events: auto; /* Allow clicks on this container */
+}
+
+.messages-popup-mini-chart {
+  flex: 1;
+  min-width: 400px;
+  height: 250px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #121212;
+}
+
+.messages-popup-mini-trade-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 280px;
+  padding: 8px;
+}
+
+.mini-trade-symbol {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text-color);
+  text-align: center;
+  padding: 4px;
+}
+
+.mini-trade-prices {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+}
+
+.mini-trade-btn {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.mini-trade-btn.sell-btn {
+  background: #fee2e2;
+  color: #dc2626;
+  border-color: #fca5a5;
+}
+
+.mini-trade-btn.sell-btn:hover {
+  background: #fecaca;
+  border-color: #f87171;
+}
+
+.mini-trade-btn.buy-btn {
+  background: #dcfce7;
+  color: #16a34a;
+  border-color: #86efac;
+}
+
+.mini-trade-btn.buy-btn:hover {
+  background: #bbf7d0;
+  border-color: #4ade80;
+}
+
+.mini-trade-volume {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.mini-trade-volume button {
+  width: 24px;
+  height: 20px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--card-bg);
+  cursor: pointer;
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mini-trade-volume input {
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 4px;
+  background: var(--card-bg);
+  color: var(--text-color);
+}
+
+.mini-trade-actions {
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+}
+
+.mini-trade-actions button {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--card-bg);
+  color: var(--text-color);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.mini-trade-actions button:hover {
+  background: var(--hover-bg);
+  border-color: var(--border-hover);
 }
 
 .messages-popup-header {
@@ -2093,40 +2352,85 @@ body:has(.chart-wrapper.fullscreen) .messages-popup {
 .card-stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 
 .trade-card {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px;
+  padding: 6px 8px;
   background: #f9fafb;
   border: 1px solid #e5e7eb;
-  border-radius: 6px;
+  border-radius: 4px;
+  min-height: 40px;
+  gap: 8px;
 }
 
 .trade-left {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
 }
 
 .trade-type {
-  font-size: 12px;
+  font-size: 10px;
   font-weight: 600;
   color: #6b7280;
+  line-height: 1.2;
 }
 
 .trade-value {
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 600;
   color: #111827;
+  line-height: 1.2;
 }
 
 .trade-profit {
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.trade-close-btn {
+  background: transparent;
+  border: none;
+  color: #6b7280;
+  cursor: pointer;
+  padding: 4px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  transition: all 0.2s;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.trade-close-btn:hover {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+[data-theme="dark"] .trade-card {
+  background: var(--bg-secondary);
+  border-color: var(--border-color);
+}
+
+[data-theme="dark"] .trade-value {
+  color: var(--text-color);
+}
+
+[data-theme="dark"] .trade-close-btn {
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .trade-close-btn:hover {
+  background: rgba(220, 38, 38, 0.2);
+  color: #ef4444;
 }
 
 .trade-profit.positive {

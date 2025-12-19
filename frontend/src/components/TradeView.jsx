@@ -1,11 +1,19 @@
 import React from 'react'
 
 function TradeView({ trades, currentPrice, onCloseBuys, onCloseSells, onCloseAll, onUseStop }) {
-  // Separate buys and sells
+  // Separate buys and sells, sort by open time (most recent first)
   const buyTrades = trades.filter(t => t.direction === 'BUY')
-    .sort((a, b) => (b.profit || 0) - (a.profit || 0)) // Highest profit first
+    .sort((a, b) => {
+      const timeA = a.open_time || a.openTime || 0
+      const timeB = b.open_time || b.openTime || 0
+      return new Date(timeB) - new Date(timeA) // Most recent first
+    })
   const sellTrades = trades.filter(t => t.direction === 'SELL')
-    .sort((a, b) => (a.profit || 0) - (b.profit || 0)) // Highest loss first (most negative)
+    .sort((a, b) => {
+      const timeA = a.open_time || a.openTime || 0
+      const timeB = b.open_time || b.openTime || 0
+      return new Date(timeB) - new Date(timeA) // Most recent first
+    })
 
   return (
     <div className="trade-view-sidebar-content">
@@ -19,15 +27,17 @@ function TradeView({ trades, currentPrice, onCloseBuys, onCloseSells, onCloseAll
         {buyTrades.length === 0 ? (
           <div className="no-trades">No BUY trades</div>
         ) : (
-          buyTrades.map(trade => (
-            <div key={trade.ticket} className="trade-item buy-trade">
-              <div className="trade-direction">BUY</div>
-              <div className="trade-price">{trade.price_current?.toFixed(2) || trade.price_open?.toFixed(2) || '--'}</div>
-              <div className={`trade-profit ${(trade.profit || 0) >= 0 ? 'profit' : 'loss'}`}>
-                {(trade.profit || 0).toFixed(2)}
+          <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
+            {buyTrades.map(trade => (
+              <div key={trade.ticket} className="trade-item buy-trade">
+                <div className="trade-direction">BUY</div>
+                <div className="trade-price">{trade.price_current?.toFixed(2) || trade.price_open?.toFixed(2) || '--'}</div>
+                <div className={`trade-profit ${(trade.profit || 0) >= 0 ? 'profit' : 'loss'}`}>
+                  {(trade.profit || 0).toFixed(2)}
+                </div>
               </div>
-            </div>
-          ))
+            ))}
+          </div>
         )}
       </div>
 
@@ -37,15 +47,17 @@ function TradeView({ trades, currentPrice, onCloseBuys, onCloseSells, onCloseAll
         {sellTrades.length === 0 ? (
           <div className="no-trades">No SELL trades</div>
         ) : (
-          sellTrades.map(trade => (
-            <div key={trade.ticket} className="trade-item sell-trade">
-              <div className="trade-direction">SELL</div>
-              <div className="trade-price">{trade.price_current?.toFixed(2) || trade.price_open?.toFixed(2) || '--'}</div>
-              <div className={`trade-profit ${(trade.profit || 0) >= 0 ? 'profit' : 'loss'}`}>
-                {(trade.profit || 0).toFixed(2)}
+          <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
+            {sellTrades.map(trade => (
+              <div key={trade.ticket} className="trade-item sell-trade">
+                <div className="trade-direction">SELL</div>
+                <div className="trade-price">{trade.price_current?.toFixed(2) || trade.price_open?.toFixed(2) || '--'}</div>
+                <div className={`trade-profit ${(trade.profit || 0) >= 0 ? 'profit' : 'loss'}`}>
+                  {(trade.profit || 0).toFixed(2)}
+                </div>
               </div>
-            </div>
-          ))
+            ))}
+          </div>
         )}
       </div>
 
