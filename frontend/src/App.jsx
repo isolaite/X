@@ -504,7 +504,7 @@ function App() {
       />
       
       {currentAccount && (
-        <AIMessageTop accountId={currentAccount.id} activeTab={activeTab} />
+        <AIMessageTop accountId={currentAccount.id} activeTab={activeTab} tickerSettings={tickerSettings} />
       )}
       <Header 
         currentAccount={currentAccount}
@@ -601,6 +601,7 @@ function App() {
         trades={trades}
         accountInfo={accountInfo}
         symbol={currentAccount ? (localStorage.getItem('tradePageSymbol') || 'XAUUSD') : 'XAUUSD'}
+        currentPrice={currentPrice}
         onCloseTrade={async (action) => {
           if (!currentAccount) return
           try {

@@ -2,11 +2,17 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { api } from '../api'
 import AlwaysLiveChart from './AlwaysLiveChart'
 
-function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD', onCloseTrade, onRefresh }) {
+function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD', onCloseTrade, onRefresh, currentPrice }) {
   const [botMessages, setBotMessages] = useState([])
   const [userMessages, setUserMessages] = useState([])
   const [activeTab, setActiveTab] = useState(null) // null, 'bot', 'user', 'trades', or 'closedTrades'
   const [isFullscreenChart, setIsFullscreenChart] = useState(false)
+  const [popupSettings, setPopupSettings] = useState(() => {
+    const saved = localStorage.getItem('popupSettings')
+    return saved ? JSON.parse(saved) : {
+      showMiniChartInFullscreen: true // Default: show mini chart with blur
+    }
+  })
 
   const [closedTrades, setClosedTrades] = useState([])
   const isClosedTradesClearedRef = useRef(false)
@@ -23,7 +29,26 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
   const [dateFilter, setDateFilter] = useState('all') // 'all', 'today', 'week', 'month', 'custom'
   const [customDateRange, setCustomDateRange] = useState({ start: null, end: null })
   const [timeFilter, setTimeFilter] = useState('all') // 'all', 'morning', 'afternoon', 'evening', 'night'
-  const [miniChartPrice, setMiniChartPrice] = useState(null)
+  // Initialize miniChartPrice from currentPrice prop or trades, similar to Home.jsx
+  const [miniChartPrice, setMiniChartPrice] = useState(() => {
+    if (currentPrice) return currentPrice
+    if (trades && trades.length > 0) {
+      return trades[0].price_current || trades[0].price_open || null
+    }
+    return null
+  })
+  
+  // Update miniChartPrice when currentPrice or trades change (as fallback if chart hasn't updated yet)
+  useEffect(() => {
+    if (currentPrice) {
+      setMiniChartPrice(prev => prev || currentPrice) // Only update if null/undefined
+    } else if (trades && trades.length > 0) {
+      const tradePrice = trades[0].price_current || trades[0].price_open
+      if (tradePrice) {
+        setMiniChartPrice(prev => prev || tradePrice) // Only update if null/undefined
+      }
+    }
+  }, [currentPrice, trades])
   const [miniVolume, setMiniVolume] = useState(0.01)
   const [miniVolumeInput, setMiniVolumeInput] = useState('0.01')
   const [isMiniVolumeEditing, setIsMiniVolumeEditing] = useState(false)
@@ -87,9 +112,19 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
     setIsMiniVolumeEditing(false)
   }
   
-  // Calculate prices for mini chart trade controls
-  const miniSellPrice = miniChartPrice ? (miniChartPrice - 0.1).toFixed(2) : '0.00'
-  const miniBuyPrice = miniChartPrice ? (miniChartPrice + 0.1).toFixed(2) : '0.00'
+  // Calculate prices for mini chart trade controls - match Home.jsx logic exactly
+  // Prefer trade prices if available, otherwise use miniChartPrice (from AlwaysLiveChart updates)
+  const sellTrades = trades ? trades.filter(t => t.direction === 'SELL') : []
+  const buyTrades = trades ? trades.filter(t => t.direction === 'BUY') : []
+  
+  // Match Home.jsx price calculation exactly - prefer trade prices, fallback to livePrice
+  const miniLivePrice = miniChartPrice || currentPrice
+  const miniSellPrice = sellTrades.length > 0 
+    ? (sellTrades[0].price_current || sellTrades[0].price_open)?.toFixed(2) 
+    : miniLivePrice?.toFixed(2) || '0.00'
+  const miniBuyPrice = buyTrades.length > 0 
+    ? (buyTrades[0].price_current || buyTrades[0].price_open)?.toFixed(2) 
+    : miniLivePrice?.toFixed(2) || '0.00'
   
   // Check if account is actively connected (has broker data indicating connection)
   const isAccountConnected = useMemo(() => {
@@ -159,10 +194,10 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
         
         // Combine and sort by close time (most recent first)
         const combined = [...prev, ...newTrades].sort((a, b) => {
-          const timeA = a.close_time || a.closeTime || a.open_time || a.openTime || 0
-          const timeB = b.close_time || b.closeTime || b.open_time || b.openTime || 0
-          return new Date(timeB) - new Date(timeA) // Most recent first
-        })
+        const timeA = a.close_time || a.closeTime || a.open_time || a.openTime || 0
+        const timeB = b.close_time || b.closeTime || b.open_time || b.openTime || 0
+        return new Date(timeB) - new Date(timeA) // Most recent first
+      })
         
         console.log(`Merged ${newTrades.length} new trades with ${prev.length} existing, total: ${combined.length}`)
         return combined
@@ -187,7 +222,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
       console.error('Failed to load cleared trades:', error)
     }
   }, [accountId])
-  
+
   // Save cleared trades to database
   const saveClearedTrades = useCallback(async (ticketIds, tradeType) => {
     if (!accountId) return
@@ -341,6 +376,8 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
             close_time: now,
             closeTime: now,
             openTime: openTrade.open_time || openTrade.openTime || now,
+            close_reason: "Manual Close",
+            closed_by_bot: false,
           }
           
           setClosedTrades(prev => {
@@ -370,11 +407,15 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
         }
       }
       
-      // Also fetch from API as backup/sync (with delay to allow MT5 to process)
-      setTimeout(async () => {
-        console.log('Syncing closed trades from API after trade close...')
-        await loadClosedTrades(true)
-      }, 1000)
+      // Also fetch from API as backup/sync (with delays to allow MT5 to process and finalize)
+      // MT5 may take a moment to finalize the closed position data, so we refresh multiple times
+      const refreshDelays = [500, 1500, 3000, 5000] // 0.5s, 1.5s, 3s, 5s after close
+      refreshDelays.forEach(delay => {
+        setTimeout(async () => {
+          console.log(`Syncing closed trades from API after trade close (${delay}ms delay)...`)
+          await loadClosedTrades(true) // Force refresh to get latest MT5 data
+        }, delay)
+      })
     }
     
     console.log(`Messages component: Setting up tradeClosed listener for account ${accountId}`)
@@ -600,6 +641,33 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
     clearTrades('open')
   }
 
+  // Listen for popup settings changes
+  useEffect(() => {
+    const handleSettingsChange = (event) => {
+      setPopupSettings(event.detail)
+    }
+    
+    window.addEventListener('popupSettingsChanged', handleSettingsChange)
+    
+    // Also check localStorage periodically for changes from other tabs
+    const interval = setInterval(() => {
+      const saved = localStorage.getItem('popupSettings')
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved)
+          setPopupSettings(parsed)
+        } catch (e) {
+          console.error('Error parsing popup settings:', e)
+        }
+      }
+    }, 1000)
+    
+    return () => {
+      window.removeEventListener('popupSettingsChanged', handleSettingsChange)
+      clearInterval(interval)
+    }
+  }, [])
+
   // Detect fullscreen chart
   useEffect(() => {
     const checkFullscreen = () => {
@@ -655,6 +723,88 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
       }
     }
   }, [activeTab])
+
+  // Effect to dynamically adjust backdrop position to start right at bottom of header + stats bar
+  useEffect(() => {
+    if (!activeTab) return
+
+    const adjustBackdropPosition = () => {
+      const backdrop = document.querySelector('.messages-popup-backdrop')
+      const header = document.querySelector('.topbar.thin-header')
+      const statsBar = document.querySelector('.stats-bar')
+      
+      if (backdrop) {
+        let topOffset = 0
+        
+        // Get header bottom position
+        if (header) {
+          const headerRect = header.getBoundingClientRect()
+          topOffset = headerRect.bottom
+        }
+        
+        // Add stats bar height if present
+        if (statsBar) {
+          const statsBarRect = statsBar.getBoundingClientRect()
+          // If stats bar is below header, add its height
+          if (statsBarRect.top >= topOffset) {
+            topOffset = statsBarRect.bottom
+          }
+        }
+        
+        backdrop.style.top = `${topOffset}px`
+      }
+    }
+
+    // Adjust immediately and on resize
+    adjustBackdropPosition()
+    window.addEventListener('resize', adjustBackdropPosition)
+    
+    // Also adjust after a small delay to ensure DOM is updated
+    const timeout = setTimeout(adjustBackdropPosition, 50)
+    
+    // Use MutationObserver to watch for DOM changes
+    const observer = new MutationObserver(adjustBackdropPosition)
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] })
+
+    return () => {
+      window.removeEventListener('resize', adjustBackdropPosition)
+      clearTimeout(timeout)
+      observer.disconnect()
+    }
+  }, [activeTab])
+
+  // Effect to dynamically adjust mini chart container position to be below header
+  useEffect(() => {
+    if (!activeTab || !popupSettings.showMiniChartInFullscreen || isFullscreenChart) return
+
+    const adjustMiniChartPosition = () => {
+      const miniChartContainer = document.querySelector('.messages-popup-mini-chart-container')
+      const header = document.querySelector('.topbar.thin-header')
+      
+      if (miniChartContainer && header) {
+        const headerRect = header.getBoundingClientRect()
+        // Position below header with a small gap (8px) to ensure it never overlaps
+        miniChartContainer.style.top = `${headerRect.bottom + 8}px`
+      }
+    }
+
+    // Adjust immediately and on resize
+    adjustMiniChartPosition()
+    window.addEventListener('resize', adjustMiniChartPosition)
+    
+    // Also adjust after a small delay to ensure DOM is updated
+    const timeout = setTimeout(adjustMiniChartPosition, 50)
+    
+    // Use MutationObserver to watch for DOM changes
+    const observer = new MutationObserver(adjustMiniChartPosition)
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] })
+
+    return () => {
+      window.removeEventListener('resize', adjustMiniChartPosition)
+      clearTimeout(timeout)
+      observer.disconnect()
+    }
+  }, [activeTab, popupSettings.showMiniChartInFullscreen, isFullscreenChart])
 
   // Adjust chart position when popup opens/closes to prevent covering
   useEffect(() => {
@@ -745,19 +895,73 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
       {/* Popup modal for messages */}
       {activeTab && (
         <>
-          {/* Dimmed backdrop - covers everything except header */}
-          <div className="messages-popup-backdrop" onClick={() => setActiveTab(null)}></div>
-          
-          {/* Mini Chart and Trade Controls */}
-          <div className="messages-popup-mini-chart-container">
-            <div className="messages-popup-mini-chart-wrapper" onClick={(e) => e.stopPropagation()}>
+          {/* Conditionally show backdrop and mini chart based on settings */}
+          {/* Show mini chart only when setting is enabled AND not in fullscreen chart mode */}
+          {popupSettings.showMiniChartInFullscreen && !isFullscreenChart && (
+            <>
+              {/* Dimmed backdrop - covers everything except header */}
+              <div className="messages-popup-backdrop" onClick={() => setActiveTab(null)}></div>
+              
+              {/* Mini Chart and Trade Controls */}
+              <div className="messages-popup-mini-chart-container">
+                <div className="messages-popup-mini-chart-wrapper" onClick={(e) => e.stopPropagation()}>
+                  {/* Stats Bar - Attached to top of mini chart container */}
+                  <div className="messages-popup-mini-chart-stats-bar">
+                    <div className="stat-card">
+                      <span className="stat-label">BALANCE:</span>
+                      <span className="stat-value">$ {accountInfo?.balance?.toFixed(2) || '0.00'}</span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="stat-label">EQUITY:</span>
+                      <span className="stat-value green">$ {(() => {
+                        // Calculate equity dynamically: balance + sum of all open trades' floating profit/loss
+                        const balance = accountInfo?.balance || 0
+                        const floatingProfit = trades.reduce((sum, trade) => {
+                          return sum + (parseFloat(trade.profit) || 0)
+                        }, 0)
+                        const calculatedEquity = balance + floatingProfit
+                        return (calculatedEquity || accountInfo?.equity || 0).toFixed(2)
+                      })()}</span>
+                    </div>
+                    <div className="market-status">
+                      <span>BULLISH</span>
+                    </div>
+                    <div 
+                      className="trade-symbol-selector-container"
+                      style={{ position: 'relative', marginLeft: '8px' }}
+                    >
+                      <button 
+                        className="btn btn-secondary trade-symbol-btn"
+                        style={{ padding: '4px 12px', fontSize: '11px' }}
+                      >
+                        {symbol || 'XAUUSD'} <i className="fa-solid fa-chevron-down" style={{ fontSize: '8px', marginLeft: '4px' }}></i>
+                      </button>
+                    </div>
+                    <button 
+                      className="btn btn-primary"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setActiveTab('trades')
+                      }}
+                      style={{ padding: '4px 12px', fontSize: '11px', marginLeft: 'auto' }}
+                    >
+                      Open Trades
+                    </button>
+                  </div>
+                  
+                  {/* Chart and Controls Container - with top padding to avoid cutoff */}
+                  <div className="messages-popup-mini-chart-content">
               {/* Mini Chart */}
               <div className="messages-popup-mini-chart">
                 <AlwaysLiveChart
                   connectedAccountId={accountId}
                   symbol={symbol}
-                  currentPrice={miniChartPrice}
-                  onPriceUpdate={setMiniChartPrice}
+                  currentPrice={miniChartPrice || currentPrice}
+                  onPriceUpdate={(price) => {
+                    if (price && !isNaN(price)) {
+                      setMiniChartPrice(price)
+                    }
+                  }}
                   fullscreen={false}
                   theme="dark"
                   showControls={false}
@@ -873,13 +1077,19 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                   ))}
                 </div>
               </div>
-            </div>
-          </div>
-          
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
           {/* Main Popup */}
-          <div className="messages-popup-overlay" onClick={() => setActiveTab(null)}>
-            <div className="messages-popup" onClick={(e) => e.stopPropagation()} style={{ maxHeight: '70vh' }}>
-              <div className="messages-popup-header">
+          <div 
+            className={`messages-popup-overlay ${(!popupSettings.showMiniChartInFullscreen || isFullscreenChart) ? 'no-blur' : ''}`}
+            onClick={() => setActiveTab(null)}
+          >
+          <div className="messages-popup" onClick={(e) => e.stopPropagation()} style={{ maxHeight: activeTab === 'closedTrades' ? '38vh' : '45vh' }}>
+            <div className="messages-popup-header">
               <div className="messages-popup-title">
                 {activeTab === 'bot' ? 'Bot Messages' : activeTab === 'user' ? 'User Messages' : activeTab === 'trades' ? 'Open Trades' : 'Closed Trades'}
               </div>
@@ -936,10 +1146,10 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                     
                     {/* Show Button */}
                     {!showAllTrades[activeTab === 'trades' ? 'open' : 'closed'] && (
-                      <button 
-                        className="btn btn-secondary" 
-                        onClick={(e) => {
-                          e.stopPropagation()
+                  <button 
+                    className="btn btn-secondary" 
+                    onClick={(e) => {
+                      e.stopPropagation()
                           showAllTradesAction(activeTab === 'trades' ? 'open' : 'closed')
                         }}
                         style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
@@ -1033,18 +1243,32 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                     </div>
                   </>
                 )}
-                {accountInfo && activeTab === 'trades' && (
+                {activeTab === 'trades' && (
                   <>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginLeft: 'auto' }}>
                       <span style={{ fontWeight: '600', color: 'var(--text-secondary)' }}>Balance:</span>
                       <span style={{ color: 'var(--text-color)' }}>
-                        ${(accountInfo.balance || 0).toFixed(2)}
+                        $ {accountInfo?.balance?.toFixed(2) || '0.00'}
                       </span>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                       <span style={{ fontWeight: '600', color: 'var(--text-secondary)' }}>Equity:</span>
-                      <span style={{ color: 'var(--text-color)' }}>
-                        ${(accountInfo.equity || 0).toFixed(2)}
+                      <span style={{ 
+                        color: '#059669',
+                        fontWeight: '600'
+                      }}>
+                        $ {(() => {
+                          // Calculate equity dynamically: balance + sum of all open trades' floating profit/loss
+                          const balance = accountInfo?.balance || 0
+                          const floatingProfit = trades.reduce((sum, trade) => {
+                            return sum + (parseFloat(trade.profit) || 0)
+                          }, 0)
+                          const calculatedEquity = balance + floatingProfit
+                          
+                          // Use calculated equity to ensure real-time updates with open trades
+                          // Fallback to accountInfo.equity if balance is not available
+                          return (calculatedEquity || accountInfo?.equity || 0).toFixed(2)
+                        })()}
                       </span>
                     </div>
                   </>
@@ -1056,7 +1280,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                 displayOpenTrades.length === 0 ? (
                   <div style={{ color: 'var(--text-secondary)', fontSize: '12px', padding: '8px' }}>No open trades</div>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', maxHeight: '60vh', overflowY: 'auto' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', maxHeight: '50vh', overflowY: 'auto' }}>
                     {displayOpenTrades.map((trade) => (
                       <div 
                         key={trade.ticket} 
@@ -1167,7 +1391,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                 (displayClosedTrades.length === 0 && closedTradesData.newlyClosedNotMatching.length === 0) ? (
                   <div style={{ color: 'var(--text-secondary)', fontSize: '12px', padding: '8px' }}>No closed trades</div>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', maxHeight: '60vh', overflowY: 'auto' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', maxHeight: '28vh', overflowY: 'auto' }}>
                     {/* Newly closed trades that don't match current filter (shown at top, separated) */}
                     {closedTradesData.newlyClosedNotMatching.length > 0 && (
                       <>
@@ -1237,6 +1461,21 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                                   {trade.closeTime}
                                 </span>
                               )}
+                              {trade.close_reason && (
+                                <span style={{ 
+                                  fontSize: '10px', 
+                                  color: trade.closed_by_bot ? '#3b82f6' : '#6b7280',
+                                  fontWeight: trade.closed_by_bot ? '600' : '400',
+                                  padding: '2px 6px',
+                                  borderRadius: '3px',
+                                  background: trade.closed_by_bot ? 'rgba(59, 130, 246, 0.1)' : 'rgba(107, 114, 128, 0.1)',
+                                  whiteSpace: 'nowrap',
+                                  minWidth: '100px',
+                                  textAlign: 'center'
+                                }}>
+                                  {trade.close_reason}
+                                </span>
+                              )}
                             </div>
                           </div>
                         ))}
@@ -1248,8 +1487,8 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                       </>
                     )}
                     
-                    {/* Regular filtered trades */}
-                    {displayClosedTrades.map((trade) => (
+                    {/* Regular filtered trades - limit to 15 most recent to match open trades pop-up size */}
+                    {displayClosedTrades.slice(0, 15).map((trade) => (
                       <div 
                         key={trade.ticket} 
                         style={{ 
@@ -1300,6 +1539,21 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                           {trade.closeTime && (
                             <span style={{ fontSize: '10px', color: 'var(--text-secondary)', minWidth: '120px' }}>
                               {trade.closeTime}
+                            </span>
+                          )}
+                          {trade.close_reason && (
+                            <span style={{ 
+                              fontSize: '10px', 
+                              color: trade.closed_by_bot ? '#3b82f6' : '#6b7280',
+                              fontWeight: trade.closed_by_bot ? '600' : '400',
+                              padding: '2px 6px',
+                              borderRadius: '3px',
+                              background: trade.closed_by_bot ? 'rgba(59, 130, 246, 0.1)' : 'rgba(107, 114, 128, 0.1)',
+                              whiteSpace: 'nowrap',
+                              minWidth: '100px',
+                              textAlign: 'center'
+                            }}>
+                              {trade.close_reason}
                             </span>
                           )}
                           {trade.duration && (

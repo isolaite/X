@@ -219,7 +219,12 @@ function AlwaysLiveChart({
         // Set current bar to last candle
         if (chartData.length > 0) {
           currentBarRef.current = { ...chartData[chartData.length - 1] }
-          setLastPrice(chartData[chartData.length - 1].close)
+          const lastPrice = chartData[chartData.length - 1].close
+          setLastPrice(lastPrice)
+          // Immediately notify parent of initial price
+          if (onPriceUpdate && typeof onPriceUpdate === 'function') {
+            onPriceUpdate(lastPrice)
+          }
         }
 
         setIsLoading(false)
@@ -371,7 +376,25 @@ function AlwaysLiveChart({
     }
 
     const updateChartWithTick = (tick) => {
-      const price = tick.last || (tick.bid + tick.ask) / 2
+      // Extract price from tick data - prioritize different fields based on data source
+      let price = null
+      if (tick.price) {
+        price = tick.price
+      } else if (tick.last) {
+        price = tick.last
+      } else if (tick.bid && tick.ask) {
+        price = (tick.bid + tick.ask) / 2
+      } else if (tick.close) {
+        price = tick.close
+      } else if (typeof tick === 'number') {
+        price = tick
+      }
+      
+      if (!price || isNaN(price)) {
+        console.warn('Invalid price in tick data:', tick)
+        return
+      }
+      
       const now = Math.floor(Date.now() / 1000)
       
       // Get current minute timestamp (rounded down)
@@ -416,9 +439,19 @@ function AlwaysLiveChart({
 
       setLastPrice(price)
       
-      // Notify parent component of price update
-      if (onPriceUpdate) {
-        onPriceUpdate(price)
+      // Notify parent component of price update - CRITICAL for mini trade controls and all price displays
+      // Always call this to ensure prices update everywhere
+      if (onPriceUpdate && typeof onPriceUpdate === 'function') {
+        // Use setTimeout(0) to ensure chart update completes first, then notify parent
+        setTimeout(() => {
+          try {
+            onPriceUpdate(price)
+          } catch (e) {
+            console.error('Error calling onPriceUpdate callback:', e)
+          }
+        }, 0)
+      } else {
+        console.warn('AlwaysLiveChart: onPriceUpdate callback not provided - prices may not update in parent component')
       }
     }
 

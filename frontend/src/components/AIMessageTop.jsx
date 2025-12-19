@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 
-function AIMessageTop({ accountId, activeTab }) {
+function AIMessageTop({ accountId, activeTab, tickerSettings }) {
   const [aiMessage, setAiMessage] = useState('')
   const [isTyping, setIsTyping] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)

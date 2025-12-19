@@ -335,6 +335,70 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     setIsVolumeEditing(false)
   }
 
+  // New hedge/recovery handlers
+  const [silentMode, setSilentMode] = useState(false)
+  const [oppMode, setOppMode] = useState(false)
+
+  const handleHedge = async () => {
+    try {
+      // TODO: Implement hedge functionality
+      console.log('Hedge clicked')
+    } catch (error) {
+      console.error('Hedge error:', error)
+    }
+  }
+
+  const handleHedgedPause = async () => {
+    try {
+      await api.hedgePause({ account_id: accountId })
+      if (onRefresh) onRefresh()
+    } catch (error) {
+      console.error('Hedged pause error:', error)
+    }
+  }
+
+  const handleQuickRecovery = async () => {
+    try {
+      await api.quickRecovery(accountId)
+      if (onRefresh) onRefresh()
+    } catch (error) {
+      console.error('Quick recovery error:', error)
+    }
+  }
+
+  const handleUltimateHedge = async () => {
+    try {
+      // TODO: Implement ultimate hedge functionality
+      console.log('Ultimate Hedge clicked')
+    } catch (error) {
+      console.error('Ultimate hedge error:', error)
+    }
+  }
+
+  const handleAutoHedge = async () => {
+    try {
+      // TODO: Implement auto hedge functionality
+      console.log('Auto Hedge clicked')
+    } catch (error) {
+      console.error('Auto hedge error:', error)
+    }
+  }
+
+  const handleSilentToggle = async () => {
+    try {
+      await api.silentToggle(accountId)
+      setSilentMode(!silentMode)
+      if (onRefresh) onRefresh()
+    } catch (error) {
+      console.error('Silent toggle error:', error)
+    }
+  }
+
+  const handleOppToggle = () => {
+    setOppMode(!oppMode)
+    // TODO: Implement opp mode functionality
+  }
+
   const handlePauseToggle = async () => {
     if (isPaused) {
       await api.play(accountId)
@@ -447,15 +511,26 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
 
   return (
     <div className="home-view trade-page">
-      {/* Stats Bar */}
-      <div className="stats-bar">
+      {/* Stats Bar - Show in both normal and fullscreen mode */}
+      <div className={`stats-bar ${isFullscreen ? 'stats-bar-fullscreen' : ''}`}>
         <div className="stat-card">
           <span className="stat-label">BALANCE:</span>
           <span className="stat-value">$ {accountInfo?.balance?.toFixed(2) || '0.00'}</span>
         </div>
         <div className="stat-card">
           <span className="stat-label">EQUITY:</span>
-          <span className="stat-value green">$ {accountInfo?.equity?.toFixed(2) || '0.00'}</span>
+          <span className="stat-value green">$ {(() => {
+            // Calculate equity dynamically: balance + sum of all open trades' floating profit/loss
+            const balance = accountInfo?.balance || 0
+            const floatingProfit = trades.reduce((sum, trade) => {
+              return sum + (parseFloat(trade.profit) || 0)
+            }, 0)
+            const calculatedEquity = balance + floatingProfit
+            
+            // Use calculated equity to ensure real-time updates with open trades
+            // Fallback to accountInfo.equity if balance is not available
+            return (calculatedEquity || accountInfo?.equity || 0).toFixed(2)
+          })()}</span>
         </div>
 
         <div className="market-status">
@@ -605,10 +680,10 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
         
         <button 
           className="btn btn-primary"
-          onClick={() => setShowOpenTrades(true)}
+          onClick={() => setShowOpenTrades(!showOpenTrades)}
           style={{ marginLeft: 'auto' }}
         >
-          Open Trades
+          {showOpenTrades ? 'Close Trades' : 'Open Trades'}
         </button>
       </div>
 
@@ -792,27 +867,52 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
             </div>
           )}
 
-          {/* Action Buttons Row */}
-          <div className="actions-row">
-            <button className="action-btn btn-close-sells" onClick={handleCloseSells}>
-              Close Sells
-            </button>
-            <div className="action-center-column">
+          {/* Top Action Buttons Row - Hedge/Recovery */}
+          <div className="hedge-actions-grid">
+            <div className="hedge-actions-left">
+              <button className="hedge-btn btn-hedge" onClick={handleHedge}>
+                Hedge
+              </button>
+              <button className="hedge-btn btn-quick-recovery" onClick={handleQuickRecovery}>
+                Quick Recovery
+              </button>
+            </div>
+            <div className="hedge-actions-middle">
+              <button className="hedge-btn btn-hedged-pause" onClick={handleHedgedPause}>
+                Hedged Pause
+              </button>
+              <button className="hedge-btn btn-ultimate-hedge" onClick={handleUltimateHedge}>
+                Ultimate Hedge
+              </button>
+            </div>
+            <div className="hedge-actions-right">
+              <button className="hedge-btn btn-auto-hedge" onClick={handleAutoHedge}>
+                Auto Hedge
+              </button>
+            </div>
+            <div className="hedge-actions-center">
               <button className="action-btn btn-use-step" onClick={handleUseStop}>
                 Use Step
               </button>
-              <button className="action-btn btn-close-all" onClick={handleCloseAll}>
-                Close ALL
-              </button>
             </div>
+          </div>
+
+          {/* Middle Action Buttons Row - Close Buttons (Smaller) */}
+          <div className="close-actions-row">
+            <button className="action-btn btn-close-sells" onClick={handleCloseSells}>
+              Close SELLS
+            </button>
+            <button className="action-btn btn-close-all" onClick={handleCloseAll}>
+              Close ALL
+            </button>
             <button className="action-btn btn-close-buys" onClick={handleCloseBuys}>
-              Close Buys
+              Close BUYS
             </button>
           </div>
 
-          {/* Trading Bar */}
+          {/* Main Trading Bar - Large BUY/SELL buttons */}
           <div className="trading-bar">
-            <div className="trade-side trade-sell" onClick={handleSell}>
+            <div className="trade-side-large trade-sell-large" onClick={handleSell}>
               <span style={{fontSize: '0.7rem', opacity: 0.8}}>SELL</span>
               <span>{sellPrice}</span>
             </div>
@@ -831,23 +931,42 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
               />
               <span className="step-arrow" onClick={handleVolumeDown}>v</span>
             </div>
-            <div className="trade-side trade-buy" onClick={handleBuy}>
+            <div className="trade-side-large trade-buy-large" onClick={handleBuy}>
               <span style={{fontSize: '0.7rem', opacity: 0.8}}>BUY</span>
               <span>{buyPrice}</span>
             </div>
           </div>
-          
-          {/* Volume Quick Select */}
-          <div className="volume-quick-select">
-            {quickVolumeOptions.map((val) => (
-              <button
-                key={val}
-                className="volume-quick-btn"
-                onClick={() => handleQuickVolume(val)}
+
+          {/* Bottom Section - Mode Toggles and Quick Volume */}
+          <div className="trading-bottom-section">
+            {/* Mode Toggles */}
+            <div className="mode-toggles">
+              <button 
+                className={`mode-toggle-btn ${silentMode ? 'active' : ''}`}
+                onClick={handleSilentToggle}
               >
-                +{val}
+                Silent
               </button>
-            ))}
+              <button 
+                className={`mode-toggle-btn ${oppMode ? 'active' : ''}`}
+                onClick={handleOppToggle}
+              >
+                Opp
+              </button>
+            </div>
+            
+            {/* Volume Quick Select */}
+            <div className="volume-quick-select">
+              {quickVolumeOptions.map((val) => (
+                <button
+                  key={val}
+                  className="volume-quick-btn"
+                  onClick={() => handleQuickVolume(val)}
+                >
+                  +{val}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>

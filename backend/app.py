@@ -4,6 +4,7 @@ Provides REST API for controlling trading bots and accessing broker data.
 """
 import os
 import sys
+import asyncio
 from pathlib import Path
 from typing import Optional, List, Any, Dict
 from fastapi import FastAPI, Depends, HTTPException, status, WebSocket
@@ -2252,6 +2253,142 @@ async def websocket_trades(websocket: WebSocket, account_id: str):
             pass  # Connection already closed
 
 
+@app.websocket("/api/ws/{account_id}/prices")
+async def websocket_prices(websocket: WebSocket, account_id: str):
+    """WebSocket endpoint for real-time price tick updates.
+    
+    Sends live price ticks for the specified symbol every 500ms.
+    
+    Query parameters (passed via URL query string):
+        symbol: Trading symbol (default: XAUUSD)
+    
+    Returns JSON messages with tick data:
+        {
+            "symbol": "XAUUSD",
+            "time": 1234567890,
+            "bid": 2650.50,
+            "ask": 2650.70,
+            "last": 2650.60,
+            "volume": 1000
+        }
+    """
+    await websocket.accept()
+    
+    # Get symbol from query parameters
+    symbol = websocket.query_params.get("symbol", "XAUUSD")
+    
+    logger.info(f"WebSocket prices connection for {account_id}, symbol: {symbol}")
+
+    try:
+        # PRIORITY 1: Try to get broker from manually connected account (via connector_manager)
+        from core.account_connector import connector_manager
+        broker = connector_manager.get_broker_for_account(account_id)
+        if broker:
+            logger.info(f"WebSocket prices: Got broker from connector_manager for {account_id}")
+
+        # PRIORITY 2: Try to get broker from running bot
+        if not broker:
+            bot = controller._get_bot(account_id)
+            broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
+            if broker:
+                logger.info(f"WebSocket prices: Got broker from running bot for {account_id}")
+
+        # PRIORITY 3: Try to get broker from cache if bot not running
+        if not broker:
+            from backend.broker_cache import get_broker_cache
+            broker_cache = get_broker_cache()
+
+            # Get account data to determine broker type
+            from backend.db_pool import get_db_connection
+            from psycopg2.extras import RealDictCursor
+
+            try:
+                with get_db_connection() as conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        cur.execute("""
+                            SELECT broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                                   mt5_login, mt5_password, mt5_server, mt5_path
+                            FROM trade_control.accounts WHERE id = %s
+                        """, (account_id,))
+                        acc_data = cur.fetchone()
+
+                        if acc_data:
+                            if acc_data['broker_type'] == 'mt5' and acc_data['mt5_login']:
+                                cache_key = "mt5_global"  # MT5 only supports one connection
+                                broker = broker_cache.get(cache_key)
+                            elif acc_data['broker_type'] == 'ctrader' and acc_data['ctrader_account_id']:
+                                cache_key = f"ctrader_{acc_data['ctrader_account_id']}_{acc_data['ctrader_server'] or 'cTrader-Demo'}"
+                                broker = broker_cache.get(cache_key)
+            except Exception as e:
+                logger.debug(f"Could not get broker from cache: {e}")
+
+        if not broker or not broker.is_connected():
+            logger.warning(f"WebSocket prices: Broker not connected for {account_id}")
+            await websocket.send_json({"error": "Broker not connected. Please connect your account first."})
+            await websocket.close(code=1008, reason="Broker not connected")
+            return
+
+        # Stream price ticks
+        last_tick_time = 0
+        error_count = 0
+        max_errors = 5
+        
+        while True:
+            try:
+                # Get current tick from broker
+                tick = broker.get_tick(symbol)
+                
+                if tick and tick.time > last_tick_time:
+                    # Send tick data to client
+                    tick_data = {
+                        "symbol": tick.symbol,
+                        "time": tick.time,
+                        "bid": float(tick.bid) if tick.bid else None,
+                        "ask": float(tick.ask) if tick.ask else None,
+                        "last": float(tick.last) if tick.last else None,
+                        "volume": int(tick.volume) if tick.volume else 0
+                    }
+                    
+                    await websocket.send_json(tick_data)
+                    last_tick_time = tick.time
+                    error_count = 0  # Reset error count on success
+                elif not tick:
+                    # No tick data available - send error occasionally but don't spam
+                    if error_count == 0:
+                        await websocket.send_json({"error": f"No tick data available for {symbol}"})
+                    error_count += 1
+                    if error_count >= max_errors:
+                        logger.warning(f"WebSocket prices: Too many errors getting tick for {symbol}, closing connection")
+                        break
+                
+                # Update every 500ms for near real-time updates
+                await asyncio.sleep(0.5)
+                
+            except asyncio.CancelledError:
+                # Connection was cancelled - normal shutdown
+                break
+            except Exception as e:
+                # Check if it's a connection closed error
+                error_str = str(e).lower()
+                if 'connection closed' in error_str or '1005' in error_str or '1006' in error_str:
+                    logger.info(f"WebSocket prices connection closed for {account_id}, symbol: {symbol}")
+                    break
+                logger.error(f"Error getting tick in WebSocket: {e}", exc_info=True)
+                error_count += 1
+                if error_count >= max_errors:
+                    logger.warning(f"WebSocket prices: Too many errors, closing connection")
+                    break
+                await asyncio.sleep(1)  # Wait longer on error
+                
+    except Exception as e:
+        logger.error(f"WebSocket prices error: {e}", exc_info=True)
+    finally:
+        try:
+            await websocket.close()
+        except:
+            pass
+
+
 @app.get("/api/accounts/{account_id}/trades/history")
 def get_trade_history(account_id: str, days: int = 30, force_refresh: bool = False, user=Depends(authenticate)):
     """Get closed trades/deal history from broker."""
@@ -2441,10 +2578,11 @@ def get_trade_history(account_id: str, days: int = 30, force_refresh: bool = Fal
                 date_from = datetime.now(timezone.utc) - timedelta(days=days)
                 date_to = datetime.now(timezone.utc)
                 
-                # If force_refresh is True, add a small delay to ensure MT5 has processed recent closes
+                # If force_refresh is True, add a delay to ensure MT5 has processed recent closes
+                # MT5 may take time to finalize deal data, especially for recently closed positions
                 if force_refresh:
                     import time
-                    time.sleep(0.2)  # 200ms delay to allow MT5 to process recently closed trades
+                    time.sleep(0.5)  # 500ms delay to allow MT5 to process recently closed trades
                 
                 # Get deals (closed positions) - always fetch fresh from MT5
                 deals = mt5.history_deals_get(date_from, date_to)
@@ -2474,6 +2612,7 @@ def get_trade_history(account_id: str, days: int = 30, force_refresh: bool = Fal
                     logger.info(f"Grouped into {len(position_deals)} positions")
                     
                     # Convert to trade format
+                    # Group by position_id to match MT5 History tab exactly
                     for pos_id, deal_list in position_deals.items():
                         # Sort deals by time to ensure proper ordering
                         deal_list.sort(key=lambda d: d.time)
@@ -2490,35 +2629,126 @@ def get_trade_history(account_id: str, days: int = 30, force_refresh: bool = Fal
                         # Use the first entry deal as the main entry point
                         entry_deal = entry_deals[0]
                         
-                        # Process each exit deal as a separate closed trade
-                        # This handles partial closes correctly
+                        # Process exit deals - aggregate all partial closes into one trade entry
+                        # This matches MT5 History tab which shows one entry per position
                         if exit_deals:
+                            # Aggregate all exit deals for this position
+                            # Sum up profits, swaps, commissions, and volumes across all exit deals
+                            total_profit = 0.0
+                            total_swap = 0.0
+                            total_commission = 0.0
+                            total_volume = 0.0
+                            
+                            # Use the last exit deal for close time and price (final close)
+                            last_exit_deal = exit_deals[-1]
+                            
+                            # Sum all exit deals
                             for exit_deal in exit_deals:
-                                open_time_dt = datetime.fromtimestamp(entry_deal.time, tz=timezone.utc)
-                                close_time_dt = datetime.fromtimestamp(exit_deal.time, tz=timezone.utc)
-                                
-                                # Calculate volume from exit deal (partial closes will have smaller volume)
-                                volume = float(exit_deal.volume) if exit_deal.volume > 0 else float(entry_deal.volume)
-                                
-                                # Use exit deal ticket as unique identifier for each closed trade
-                                # This ensures partial closes are treated as separate trades
-                                ticket = exit_deal.ticket if exit_deal.ticket > 0 else (entry_deal.position_id if entry_deal.position_id > 0 else entry_deal.ticket)
-                                
-                                closed_trades.append({
-                                    "ticket": ticket,
-                                    "position_id": entry_deal.position_id if entry_deal.position_id > 0 else None,
-                                    "symbol": entry_deal.symbol,
-                                    "direction": "BUY" if entry_deal.type == mt5.DEAL_TYPE_BUY else "SELL",
-                                    "price_open": float(entry_deal.price),
-                                    "price_close": float(exit_deal.price),
-                                    "volume": volume,
-                                    "profit": float(exit_deal.profit),
-                                    "swap": float(exit_deal.swap) if exit_deal.swap else 0.0,
-                                    "open_time": open_time_dt.isoformat(),
-                                    "close_time": close_time_dt.isoformat(),
-                                    "closeTime": close_time_dt.isoformat(),
-                                    "openTime": open_time_dt.isoformat(),
-                                })
+                                total_profit += float(exit_deal.profit) if exit_deal.profit else 0.0
+                                total_swap += float(exit_deal.swap) if exit_deal.swap else 0.0
+                                total_commission += float(exit_deal.commission) if hasattr(exit_deal, 'commission') and exit_deal.commission else 0.0
+                                total_volume += float(exit_deal.volume) if exit_deal.volume > 0 else 0.0
+                            
+                            # If volume wasn't properly calculated from exits, use entry volume
+                            if total_volume <= 0:
+                                total_volume = float(entry_deal.volume)
+                            
+                            # Calculate total profit including swap and commission (matches MT5 display)
+                            total_profit_with_fees = total_profit + total_swap + total_commission
+                            
+                            open_time_dt = datetime.fromtimestamp(entry_deal.time, tz=timezone.utc)
+                            close_time_dt = datetime.fromtimestamp(last_exit_deal.time, tz=timezone.utc)
+                            
+                            # Use position_id as ticket to match MT5 History tab
+                            # This is the key identifier MT5 uses
+                            ticket = pos_id if pos_id > 0 else (entry_deal.position_id if entry_deal.position_id > 0 else entry_deal.ticket)
+                            
+                            # Extract close reason from the last exit deal (most recent close reason)
+                            close_reason = None
+                            closed_by_bot = False
+                            deal_comment = str(last_exit_deal.comment) if last_exit_deal.comment else ""
+                            deal_reason = last_exit_deal.reason if hasattr(last_exit_deal, 'reason') else None
+                            
+                            # Check deal.reason first (most reliable indicator)
+                            # DEAL_REASON constants: 100=Client, 101=Mobile, 102=Web, 103=Expert (bot), 104=SL, 105=TP
+                            if deal_reason == 103:  # DEAL_REASON_EXPERT
+                                closed_by_bot = True
+                                if '[sl]' in deal_comment.lower() or 'stop loss' in deal_comment.lower():
+                                    close_reason = "Bot: Stop Loss"
+                                elif '[tp]' in deal_comment.lower() or 'take profit' in deal_comment.lower():
+                                    close_reason = "Bot: Take Profit"
+                                elif 'trend flip' in deal_comment.lower():
+                                    close_reason = "Bot: Trend Flip"
+                                elif 'loss limit' in deal_comment.lower():
+                                    close_reason = "Bot: Loss Limit"
+                                elif 'profit target' in deal_comment.lower():
+                                    close_reason = "Bot: Profit Target"
+                                elif deal_comment.strip():
+                                    close_reason = f"Bot: {deal_comment}"
+                                else:
+                                    close_reason = "Bot: Auto Close"
+                            elif deal_reason == 104:  # DEAL_REASON_SL
+                                close_reason = "Stop Loss Hit"
+                                closed_by_bot = False  # MT5 itself closes SL, but could be from bot's SL
+                                # Check if comment suggests bot involvement
+                                if deal_comment and ('[sl]' in deal_comment.lower() or 'stop loss' in deal_comment.lower()):
+                                    close_reason = "Bot: Stop Loss"
+                                    closed_by_bot = True
+                            elif deal_reason == 105:  # DEAL_REASON_TP
+                                close_reason = "Take Profit Hit"
+                                closed_by_bot = False  # MT5 itself closes TP, but could be from bot's TP
+                                # Check if comment suggests bot involvement
+                                if deal_comment and ('[tp]' in deal_comment.lower() or 'take profit' in deal_comment.lower()):
+                                    close_reason = "Bot: Take Profit"
+                                    closed_by_bot = True
+                            elif deal_reason == 100 or deal_reason == 101 or deal_reason == 102:  # Client/Mobile/Web
+                                close_reason = "Manual Close"
+                                closed_by_bot = False
+                            else:
+                                # Fallback: parse comment for common patterns
+                                deal_comment_lower = deal_comment.lower()
+                                if '[sl]' in deal_comment_lower or 'stop loss' in deal_comment_lower:
+                                    close_reason = "Bot: Stop Loss"
+                                    closed_by_bot = True
+                                elif '[tp]' in deal_comment_lower or 'take profit' in deal_comment_lower:
+                                    close_reason = "Bot: Take Profit"
+                                    closed_by_bot = True
+                                elif 'trend flip' in deal_comment_lower:
+                                    close_reason = "Bot: Trend Flip"
+                                    closed_by_bot = True
+                                elif 'telegram' in deal_comment_lower:
+                                    close_reason = "Manual: Telegram"
+                                    closed_by_bot = False
+                                elif deal_comment and deal_comment.strip():
+                                    # If comment exists, might be bot-related
+                                    if any(keyword in deal_comment_lower for keyword in ['bot', 'expert', 'ea', 'strategy']):
+                                        close_reason = f"Bot: {deal_comment}"
+                                        closed_by_bot = True
+                                    else:
+                                        close_reason = f"Manual: {deal_comment}"
+                                        closed_by_bot = False
+                                else:
+                                    close_reason = "Manual Close"
+                                    closed_by_bot = False
+                            
+                            closed_trades.append({
+                                "ticket": ticket,  # Use position_id to match MT5 History tab
+                                "position_id": pos_id if pos_id > 0 else (entry_deal.position_id if entry_deal.position_id > 0 else None),
+                                "symbol": entry_deal.symbol,
+                                "direction": "BUY" if entry_deal.type == mt5.DEAL_TYPE_BUY else "SELL",
+                                "price_open": float(entry_deal.price),
+                                "price_close": float(last_exit_deal.price),  # Use last exit deal's price
+                                "volume": total_volume,
+                                "profit": total_profit_with_fees,  # Total profit including swap and commission
+                                "swap": total_swap,
+                                "commission": total_commission,
+                                "open_time": open_time_dt.isoformat(),
+                                "close_time": close_time_dt.isoformat(),
+                                "closeTime": close_time_dt.isoformat(),
+                                "openTime": open_time_dt.isoformat(),
+                                "close_reason": close_reason,
+                                "closed_by_bot": closed_by_bot,
+                            })
                         else:
                             # If there's an entry but no exit yet, this is still an open trade
                             # But we'll include it anyway if the position_id suggests it should be closed
@@ -2548,7 +2778,7 @@ def get_trade_history(account_id: str, days: int = 30, force_refresh: bool = Fal
                         cur.execute("""
                             SELECT deal_ticket as ticket, symbol, trade_type as direction,
                                    open_price as price_open, close_price as price_close,
-                                   volume, profit, open_time, close_time
+                                   volume, profit, open_time, close_time, close_reason
                             FROM bot.trades
                             WHERE account_id = %s
                             AND close_time IS NOT NULL
@@ -2559,6 +2789,17 @@ def get_trade_history(account_id: str, days: int = 30, force_refresh: bool = Fal
                         
                         if db_trades:
                             for trade in db_trades:
+                                # Determine if closed by bot based on close_reason
+                                close_reason = trade.get('close_reason') or "Manual Close"
+                                closed_by_bot = False
+                                close_reason_lower = close_reason.lower()
+                                
+                                # Check if close_reason indicates bot closure
+                                if any(keyword in close_reason_lower for keyword in ['sl', 'tp', 'trend flip', 'loss limit', 'profit target', 'bot', 'expert']):
+                                    closed_by_bot = True
+                                    if not close_reason.startswith('Bot:') and not close_reason.startswith('Manual:'):
+                                        close_reason = f"Bot: {close_reason}"
+                                
                                 closed_trades.append({
                                     "ticket": trade['ticket'],
                                     "symbol": trade['symbol'],
@@ -2571,6 +2812,8 @@ def get_trade_history(account_id: str, days: int = 30, force_refresh: bool = Fal
                                     "close_time": trade['close_time'].isoformat() if trade['close_time'] else None,
                                     "closeTime": trade['close_time'].isoformat() if trade['close_time'] else None,
                                     "openTime": trade['open_time'].isoformat() if trade['open_time'] else None,
+                                    "close_reason": close_reason,
+                                    "closed_by_bot": closed_by_bot,
                                 })
                             logger.info(f"Retrieved {len(db_trades)} historical trades from database for account {account_id}")
             except Exception as e:

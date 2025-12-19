@@ -93,6 +93,20 @@ function Settings({ accountId, accountInfo, onBack, onRefresh, userQuotes = [] }
     localStorage.setItem('tickerSettings', JSON.stringify(tickerSettings))
   }, [tickerSettings])
 
+  // Pop-up Settings
+  const [popupSettings, setPopupSettings] = useState(() => {
+    const saved = localStorage.getItem('popupSettings')
+    return saved ? JSON.parse(saved) : {
+      showMiniChartInFullscreen: true // Default: show mini chart with blur
+    }
+  })
+
+  useEffect(() => {
+    localStorage.setItem('popupSettings', JSON.stringify(popupSettings))
+    // Dispatch event to notify other components
+    window.dispatchEvent(new CustomEvent('popupSettingsChanged', { detail: popupSettings }))
+  }, [popupSettings])
+
   // Update visible pairs when user quotes change
   useEffect(() => {
     if (userQuotes && userQuotes.length > 0) {
@@ -423,6 +437,42 @@ function Settings({ accountId, accountInfo, onBack, onRefresh, userQuotes = [] }
                   )}
                 </>
               )}
+            </div>
+          )}
+        </div>
+
+        {/* Pop-up Settings */}
+        <div className="settings-category">
+          <div 
+            className="settings-category-header"
+            onClick={() => setSelectedCategory(selectedCategory === 'popup' ? null : 'popup')}
+          >
+            <span className="settings-category-title">Pop-up Settings</span>
+            <i className={`fa-solid fa-chevron-${selectedCategory === 'popup' ? 'down' : 'right'}`}></i>
+          </div>
+          {selectedCategory === 'popup' && (
+            <div className="settings-category-content">
+              <p className="settings-description" style={{ marginBottom: '16px', fontSize: '12px', color: 'var(--text-color)' }}>
+                Configure how pop-ups (messages, trades) behave when opened.
+              </p>
+              
+              <div className="settings-item">
+                <div className="settings-item-info">
+                  <div className="settings-item-title">Show Mini Chart & Trade Controls</div>
+                  <div className="settings-item-description">
+                    When enabled: Pop-ups blur the screen and show a mini chart with trade controls above the pop-up.
+                    When disabled: Pop-ups display without blur, just the pop-up content (no mini chart or trade controls).
+                  </div>
+                </div>
+                <label className="settings-toggle">
+                  <input
+                    type="checkbox"
+                    checked={popupSettings.showMiniChartInFullscreen}
+                    onChange={(e) => setPopupSettings(prev => ({ ...prev, showMiniChartInFullscreen: e.target.checked }))}
+                  />
+                  <span className={`settings-toggle-slider ${popupSettings.showMiniChartInFullscreen ? 'active' : ''}`}></span>
+                </label>
+              </div>
             </div>
           )}
         </div>
