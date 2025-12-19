@@ -25,6 +25,71 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
   const [timeFilter, setTimeFilter] = useState('all') // 'all', 'morning', 'afternoon', 'evening', 'night'
   const [miniChartPrice, setMiniChartPrice] = useState(null)
   const [miniVolume, setMiniVolume] = useState(0.01)
+  const [miniVolumeInput, setMiniVolumeInput] = useState('0.01')
+  const [isMiniVolumeEditing, setIsMiniVolumeEditing] = useState(false)
+  
+  const quickVolumeOptions = [0.01, 0.02, 0.05, 0.1, 0.2]
+  
+  const handleMiniVolumeUp = () => {
+    const newVolume = miniVolume + 0.01
+    setMiniVolume(newVolume)
+    setMiniVolumeInput(newVolume.toFixed(2))
+  }
+
+  const handleMiniVolumeDown = () => {
+    const newVolume = Math.max(0.01, miniVolume - 0.01)
+    setMiniVolume(newVolume)
+    setMiniVolumeInput(newVolume.toFixed(2))
+  }
+
+  const handleMiniVolumeFocus = () => {
+    setIsMiniVolumeEditing(true)
+    setMiniVolumeInput('')
+  }
+
+  const handleMiniVolumeChange = (e) => {
+    setMiniVolumeInput(e.target.value)
+  }
+
+  const handleMiniVolumeBlur = (e) => {
+    setIsMiniVolumeEditing(false)
+    const inputValue = e.target.value.trim()
+    
+    if (inputValue === '') {
+      setMiniVolumeInput(miniVolume.toFixed(2))
+      return
+    }
+    
+    const value = parseFloat(inputValue)
+    if (isNaN(value) || value < 0.01) {
+      setMiniVolumeInput(miniVolume.toFixed(2))
+      if (isNaN(value) || value < 0.01) {
+        setMiniVolume(0.01)
+        setMiniVolumeInput('0.01')
+      }
+    } else {
+      setMiniVolume(value)
+      setMiniVolumeInput(value.toFixed(2))
+    }
+  }
+
+  const handleMiniVolumeKeyDown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      e.target.blur()
+    }
+  }
+
+  const handleMiniQuickVolume = (increment) => {
+    const newVolume = miniVolume + increment
+    setMiniVolume(newVolume)
+    setMiniVolumeInput(newVolume.toFixed(2))
+    setIsMiniVolumeEditing(false)
+  }
+  
+  // Calculate prices for mini chart trade controls
+  const miniSellPrice = miniChartPrice ? (miniChartPrice - 0.1).toFixed(2) : '0.00'
+  const miniBuyPrice = miniChartPrice ? (miniChartPrice + 0.1).toFixed(2) : '0.00'
   
   // Check if account is actively connected (has broker data indicating connection)
   const isAccountConnected = useMemo(() => {
@@ -560,6 +625,37 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
     }
   }, [])
 
+  // Make header thin when pop-up is open
+  useEffect(() => {
+    const topbar = document.querySelector('.topbar')
+    const headerWrapper = document.querySelector('.header-wrapper')
+    
+    if (activeTab) {
+      if (topbar) {
+        topbar.classList.add('thin-header')
+      }
+      if (headerWrapper) {
+        headerWrapper.classList.add('thin-header-wrapper')
+      }
+    } else {
+      if (topbar) {
+        topbar.classList.remove('thin-header')
+      }
+      if (headerWrapper) {
+        headerWrapper.classList.remove('thin-header-wrapper')
+      }
+    }
+    
+    return () => {
+      if (topbar) {
+        topbar.classList.remove('thin-header')
+      }
+      if (headerWrapper) {
+        headerWrapper.classList.remove('thin-header-wrapper')
+      }
+    }
+  }, [activeTab])
+
   // Adjust chart position when popup opens/closes to prevent covering
   useEffect(() => {
     const adjustChartForPopup = () => {
@@ -668,59 +764,113 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                 />
               </div>
               
-              {/* Mini Trade Controls */}
-              <div className="messages-popup-mini-trade-controls">
-                <div className="mini-trade-symbol">{symbol}</div>
-                <div className="mini-trade-prices">
+              {/* Mini Trade Controls - Match exact styling from Home.jsx trade controls */}
+              <div className="trade-view-sidebar">
+                {/* Action Buttons Row */}
+                <div className="actions-row">
                   <button 
-                    className="mini-trade-btn sell-btn"
+                    className="action-btn btn-close-sells" 
                     onClick={async (e) => {
                       e.stopPropagation()
-                      if (!accountId) return
-                      try {
-                        await api.sell(accountId)
+                      if (accountId) {
+                        await api.closeSells(accountId)
                         if (onRefresh) onRefresh()
-                      } catch (error) {
-                        console.error('Sell error:', error)
                       }
                     }}
                   >
-                    SELL {miniChartPrice ? (miniChartPrice - 0.1).toFixed(2) : '0.00'}
+                    Close Sells
                   </button>
-                  <div className="mini-trade-volume">
-                    <button onClick={() => setMiniVolume(Math.max(0.01, miniVolume - 0.01))}>▼</button>
-                    <input 
-                      type="number" 
-                      value={miniVolume.toFixed(2)}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value)
-                        if (!isNaN(val) && val >= 0.01) setMiniVolume(val)
+                  <div className="action-center-column">
+                    <button className="action-btn btn-use-step">
+                      Use Step
+                    </button>
+                    <button 
+                      className="action-btn btn-close-all"
+                      onClick={async (e) => {
+                        e.stopPropagation()
+                        if (accountId) {
+                          await api.closeAll(accountId)
+                          if (onRefresh) onRefresh()
+                        }
                       }}
-                      onClick={(e) => e.stopPropagation()}
-                      style={{ width: '50px', textAlign: 'center', fontSize: '12px' }}
-                    />
-                    <button onClick={() => setMiniVolume(miniVolume + 0.01)}>▲</button>
+                    >
+                      Close ALL
+                    </button>
                   </div>
                   <button 
-                    className="mini-trade-btn buy-btn"
+                    className="action-btn btn-close-buys"
                     onClick={async (e) => {
                       e.stopPropagation()
-                      if (!accountId) return
-                      try {
-                        await api.buy(accountId)
+                      if (accountId) {
+                        await api.closeBuys(accountId)
                         if (onRefresh) onRefresh()
-                      } catch (error) {
-                        console.error('Buy error:', error)
                       }
                     }}
                   >
-                    BUY {miniChartPrice ? (miniChartPrice + 0.1).toFixed(2) : '0.00'}
+                    Close Buys
                   </button>
                 </div>
-                <div className="mini-trade-actions">
-                  <button onClick={async () => { if (accountId) { await api.closeSells(accountId); if (onRefresh) onRefresh() } }}>Close Sells</button>
-                  <button onClick={async () => { if (accountId) { await api.closeBuys(accountId); if (onRefresh) onRefresh() } }}>Close Buys</button>
-                  <button onClick={async () => { if (accountId) { await api.closeAll(accountId); if (onRefresh) onRefresh() } }}>Close ALL</button>
+
+                {/* Trading Bar */}
+                <div className="trading-bar">
+                  <div className="trade-side trade-sell" onClick={async (e) => {
+                    e.stopPropagation()
+                    if (!accountId) return
+                    try {
+                      await api.sell(accountId)
+                      if (onRefresh) onRefresh()
+                    } catch (error) {
+                      console.error('Sell error:', error)
+                    }
+                  }}>
+                    <span style={{fontSize: '0.7rem', opacity: 0.8}}>SELL</span>
+                    <span>{miniSellPrice}</span>
+                  </div>
+                  <div className="stepper-center">
+                    <span className="step-arrow" onClick={handleMiniVolumeUp}>^</span>
+                    <input
+                      type="number"
+                      className="step-val-input"
+                      value={isMiniVolumeEditing ? miniVolumeInput : miniVolume.toFixed(2)}
+                      onChange={handleMiniVolumeChange}
+                      onFocus={handleMiniVolumeFocus}
+                      onBlur={handleMiniVolumeBlur}
+                      onKeyDown={handleMiniVolumeKeyDown}
+                      onClick={(e) => e.stopPropagation()}
+                      min="0.01"
+                      step="0.01"
+                    />
+                    <span className="step-arrow" onClick={handleMiniVolumeDown}>v</span>
+                  </div>
+                  <div className="trade-side trade-buy" onClick={async (e) => {
+                    e.stopPropagation()
+                    if (!accountId) return
+                    try {
+                      await api.buy(accountId)
+                      if (onRefresh) onRefresh()
+                    } catch (error) {
+                      console.error('Buy error:', error)
+                    }
+                  }}>
+                    <span style={{fontSize: '0.7rem', opacity: 0.8}}>BUY</span>
+                    <span>{miniBuyPrice}</span>
+                  </div>
+                </div>
+                
+                {/* Volume Quick Select */}
+                <div className="volume-quick-select">
+                  {quickVolumeOptions.map((val) => (
+                    <button
+                      key={val}
+                      className="volume-quick-btn"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleMiniQuickVolume(val)
+                      }}
+                    >
+                      +{val}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>

@@ -1,0 +1,198 @@
+.price-ticker-container {
+  position: fixed;
+  z-index: 10010; /* Above AI prompt (z-index: 1) and stats bar (10009), below header (10007) */
+  pointer-events: none; /* Allow clicks through */
+  overflow: hidden;
+}
+
+.price-ticker-container.top-only {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 32px;
+  background: rgba(0, 0, 0, 0.85);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.price-ticker-container.full-perimeter {
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 40px; /* Stop above footer */
+  pointer-events: none;
+}
+
+.price-ticker-container.full-perimeter::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 32px;
+  background: rgba(0, 0, 0, 0.85);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  z-index: 1;
+}
+
+.price-ticker-container.full-perimeter::after {
+  content: '';
+  position: absolute;
+  bottom: 40px;
+  left: 0;
+  right: 0;
+  height: 32px;
+  background: rgba(0, 0, 0, 0.85);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  z-index: 1;
+}
+
+.price-ticker {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.price-ticker-container.top-only .price-ticker {
+  padding: 6px 0;
+  height: 32px;
+}
+
+.price-ticker-container.full-perimeter .price-ticker {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: 6px 0;
+  height: 32px;
+  animation: scroll-horizontal linear infinite;
+  animation-duration: 60s; /* Adjust for speed */
+}
+
+/* Ticker is positioned at top (top: 0), AI message appears below with margin-top: -35px */
+/* Ensure ticker is above AI message in z-index so it renders on top */
+.price-ticker-container.top-only {
+  z-index: 10002; /* Above AI message (1 normal, 10001 fullscreen) */
+}
+
+/* AI message is positioned below header, ticker at top won't overlap */
+/* For full perimeter mode, we'll need to handle vertical edges differently */
+
+.ticker-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.ticker-symbol {
+  color: #3b82f6;
+  font-weight: 600;
+  min-width: 70px;
+}
+
+.ticker-price {
+  color: #ffffff;
+  font-weight: 600;
+  min-width: 80px;
+  text-align: right;
+}
+
+.ticker-change {
+  font-weight: 600;
+  min-width: 60px;
+  text-align: right;
+}
+
+.ticker-change.positive {
+  color: #10b981;
+}
+
+.ticker-change.negative {
+  color: #ef4444;
+}
+
+.ticker-separator {
+  color: rgba(255, 255, 255, 0.3);
+  padding: 0 8px;
+}
+
+@keyframes scroll-horizontal {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+/* Hide ticker below footer when popup is open */
+body:has(.messages-popup-backdrop) .price-ticker-container.full-perimeter {
+  bottom: 40px; /* Footer height */
+}
+
+/* Ensure ticker doesn't cover header or important UI elements */
+/* Ticker must be above AI prompt (z-index: 1 normal, 10001 fullscreen) but below header (10007) */
+.price-ticker-container {
+  z-index: 10002; /* Above AI prompt (10001 fullscreen, 1 normal), below header (10007) and stats bar (10009) */
+}
+
+/* Pause/Play Button */
+.ticker-pause-play-btn {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #ffffff;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10000;
+  transition: all 0.2s ease;
+  font-size: 10px;
+  pointer-events: auto;
+}
+
+.ticker-pause-play-btn:hover {
+  background: rgba(0, 0, 0, 0.8);
+  border-color: rgba(255, 255, 255, 0.5);
+  transform: scale(1.1);
+}
+
+.ticker-pause-play-btn:active {
+  transform: scale(0.95);
+}
+
+/* Dark mode adjustments for button */
+[data-theme="dark"] .ticker-pause-play-btn {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+[data-theme="dark"] .ticker-pause-play-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+/* Dark mode adjustments */
+[data-theme="dark"] .price-ticker-container.top-only,
+[data-theme="dark"] .price-ticker-container.full-perimeter::before,
+[data-theme="dark"] .price-ticker-container.full-perimeter::after {
+  background: rgba(0, 0, 0, 0.9);
+  border-color: rgba(255, 255, 255, 0.15);
+}
+
+/* Ensure ticker doesn't interfere with clickable elements when popup is open */
+body:has(.messages-popup-backdrop) .price-ticker-container {
+  pointer-events: none;
+}
+

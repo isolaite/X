@@ -15,7 +15,7 @@ const AVAILABLE_INDICATORS = [
   { id: 'support_resistance', name: 'Support/Resistance Lines', category: 'Drawing' },
 ]
 
-function Settings({ accountId, accountInfo, onBack, onRefresh }) {
+function Settings({ accountId, accountInfo, onBack, onRefresh, userQuotes = [] }) {
   const [selectedIndicators, setSelectedIndicators] = useState(() => {
     const saved = localStorage.getItem('selectedIndicators')
     return saved ? JSON.parse(saved) : []
@@ -33,6 +33,35 @@ function Settings({ accountId, accountInfo, onBack, onRefresh }) {
   })
   const [userGeminiKey, setUserGeminiKey] = useState(() => {
     return localStorage.getItem('userGeminiKey') || ''
+  })
+
+  // Price Ticker Settings
+  const [tickerSettings, setTickerSettings] = useState(() => {
+    const saved = localStorage.getItem('tickerSettings')
+    if (saved) {
+      try {
+        return JSON.parse(saved)
+      } catch (e) {
+        return {
+          enabled: false,
+          paused: false,
+          position: 'top', // 'top' or 'full'
+          visiblePairs: userQuotes || [],
+          orderedPairs: userQuotes || [],
+          speed: 1,
+          updateInterval: 5000
+        }
+      }
+    }
+    return {
+      enabled: false,
+      paused: false,
+      position: 'top',
+      visiblePairs: userQuotes || [],
+      orderedPairs: userQuotes || [],
+      speed: 1,
+      updateInterval: 5000
+    }
   })
 
   useEffect(() => {
@@ -59,6 +88,25 @@ function Settings({ accountId, accountInfo, onBack, onRefresh }) {
       localStorage.removeItem('userGeminiKey')
     }
   }, [userGeminiKey])
+
+  useEffect(() => {
+    localStorage.setItem('tickerSettings', JSON.stringify(tickerSettings))
+  }, [tickerSettings])
+
+  // Update visible pairs when user quotes change
+  useEffect(() => {
+    if (userQuotes && userQuotes.length > 0) {
+      setTickerSettings(prev => {
+        const currentVisible = prev.visiblePairs || []
+        const newVisible = userQuotes.filter(q => currentVisible.includes(q))
+        return {
+          ...prev,
+          visiblePairs: newVisible.length > 0 ? newVisible : userQuotes,
+          orderedPairs: prev.orderedPairs && prev.orderedPairs.length > 0 ? prev.orderedPairs : userQuotes
+        }
+      })
+    }
+  }, [userQuotes])
 
   const toggleIndicator = (indicatorId) => {
     setSelectedIndicators(prev => {
@@ -268,6 +316,114 @@ function Settings({ accountId, accountInfo, onBack, onRefresh }) {
           </div>
           {selectedCategory === 'mt5' && (
             <MT5SettingsSection />
+          )}
+        </div>
+
+        {/* Price Ticker Settings */}
+        <div className="settings-category">
+          <div 
+            className="settings-category-header"
+            onClick={() => setSelectedCategory(selectedCategory === 'ticker' ? null : 'ticker')}
+          >
+            <span className="settings-category-title">Price Ticker</span>
+            <i className={`fa-solid fa-chevron-${selectedCategory === 'ticker' ? 'down' : 'right'}`}></i>
+          </div>
+          {selectedCategory === 'ticker' && (
+            <div className="settings-category-content">
+              <p className="settings-description" style={{ marginBottom: '16px', fontSize: '12px', color: 'var(--text-color)' }}>
+                Configure the moving price banner that displays your selected trading pairs around the page edges.
+              </p>
+              
+              <div className="settings-item">
+                <div className="settings-item-info">
+                  <div className="settings-item-title">Enable Price Ticker</div>
+                  <div className="settings-item-description">Show moving price banner with your selected quotes</div>
+                </div>
+                <label className="settings-toggle">
+                  <input
+                    type="checkbox"
+                    checked={tickerSettings.enabled}
+                    onChange={(e) => setTickerSettings(prev => ({ ...prev, enabled: e.target.checked }))}
+                  />
+                  <span className={`settings-toggle-slider ${tickerSettings.enabled ? 'active' : ''}`}></span>
+                </label>
+              </div>
+
+              {tickerSettings.enabled && (
+                <>
+                  <div className="settings-item">
+                    <div className="settings-item-info">
+                      <div className="settings-item-title">Pause Ticker</div>
+                      <div className="settings-item-description">Temporarily stop the ticker from moving</div>
+                    </div>
+                    <label className="settings-toggle">
+                      <input
+                        type="checkbox"
+                        checked={tickerSettings.paused}
+                        onChange={(e) => setTickerSettings(prev => ({ ...prev, paused: e.target.checked }))}
+                      />
+                      <span className={`settings-toggle-slider ${tickerSettings.paused ? 'active' : ''}`}></span>
+                    </label>
+                  </div>
+
+                  <div className="settings-item">
+                    <div className="settings-item-info">
+                      <div className="settings-item-title">Position</div>
+                      <div className="settings-item-description">Show ticker at top only or all around page</div>
+                    </div>
+                    <select
+                      value={tickerSettings.position}
+                      onChange={(e) => setTickerSettings(prev => ({ ...prev, position: e.target.value }))}
+                      style={{
+                        padding: '6px 12px',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '4px',
+                        background: 'var(--input-bg)',
+                        color: 'var(--text-color)',
+                        fontSize: '12px'
+                      }}
+                    >
+                      <option value="top">Top Banner Only</option>
+                      <option value="full">Full Perimeter</option>
+                    </select>
+                  </div>
+
+                  {userQuotes && userQuotes.length > 0 && (
+                    <div className="settings-item" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '12px' }}>
+                      <div className="settings-item-info" style={{ width: '100%' }}>
+                        <div className="settings-item-title">Visible Pairs</div>
+                        <div className="settings-item-description">Select which pairs to display in the ticker</div>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
+                        {userQuotes.map(pair => (
+                          <label key={pair} style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={tickerSettings.visiblePairs?.includes(pair) ?? true}
+                              onChange={(e) => {
+                                const current = tickerSettings.visiblePairs || []
+                                if (e.target.checked) {
+                                  setTickerSettings(prev => ({
+                                    ...prev,
+                                    visiblePairs: [...current, pair]
+                                  }))
+                                } else {
+                                  setTickerSettings(prev => ({
+                                    ...prev,
+                                    visiblePairs: current.filter(p => p !== pair)
+                                  }))
+                                }
+                              }}
+                            />
+                            <span>{pair}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           )}
         </div>
 

@@ -19,6 +19,7 @@ import TradingControls from './components/TradingControls'
 import Alerts from './components/Alerts'
 import AIMessageTop from './components/AIMessageTop'
 import TradingNews from './components/TradingNews'
+import PriceTicker from './components/PriceTicker'
 import { initNewsManager, cleanupNewsManager } from './services/newsManager'
 
 function App() {
@@ -55,7 +56,46 @@ function App() {
   })
   const [isLoggingIn, setIsLoggingIn] = useState(false)
   const [isInitialLoading, setIsInitialLoading] = useState(false)
+  const [userQuotes, setUserQuotes] = useState([])
   const addChartRef = useRef(null)
+  
+  // Get ticker settings from localStorage - make it reactive
+  const getTickerSettings = () => {
+    const saved = localStorage.getItem('tickerSettings')
+    if (saved) {
+      try {
+        return JSON.parse(saved)
+      } catch (e) {
+        return { enabled: false, paused: false, position: 'top', visiblePairs: [], orderedPairs: [], speed: 1, updateInterval: 5000 }
+      }
+    }
+    return { enabled: false, paused: false, position: 'top', visiblePairs: [], orderedPairs: [], speed: 1, updateInterval: 5000 }
+  }
+  
+  const [tickerSettings, setTickerSettings] = useState(getTickerSettings)
+  
+  // Listen for ticker settings changes
+  useEffect(() => {
+    const handleStorageChange = () => {
+      setTickerSettings(getTickerSettings())
+    }
+    
+    // Listen for storage events (when Settings page updates localStorage)
+    window.addEventListener('storage', handleStorageChange)
+    
+    // Also poll for changes (since storage event only fires in other tabs)
+    const interval = setInterval(() => {
+      const current = getTickerSettings()
+      if (JSON.stringify(current) !== JSON.stringify(tickerSettings)) {
+        setTickerSettings(current)
+      }
+    }, 500)
+    
+    return () => {
+      window.removeEventListener('storage', handleStorageChange)
+      clearInterval(interval)
+    }
+  }, [tickerSettings])
   
   const handleLogin = async (user, pass) => {
     setIsLoggingIn(true)
@@ -141,9 +181,11 @@ function App() {
       try {
         const quotes = await api.getUserQuotes()
         console.log('User quotes loaded:', quotes.length, 'pairs')
+        setUserQuotes(quotes) // Store quotes in state
         return quotes
       } catch (error) {
         console.error('Error loading user quotes:', error)
+        setUserQuotes([])
         return []
       }
     }
@@ -442,6 +484,7 @@ function App() {
           <Settings
             accountId={null}
             accountInfo={null}
+            userQuotes={[]}
             onBack={() => setActiveTab('Home')}
             onRefresh={() => {}}
           />
@@ -453,6 +496,13 @@ function App() {
 
   return (
     <div className="app">
+      {/* Price Ticker */}
+      <PriceTicker 
+        accountId={currentAccount?.id} 
+        userQuotes={userQuotes}
+        tickerSettings={tickerSettings}
+      />
+      
       {currentAccount && (
         <AIMessageTop accountId={currentAccount.id} activeTab={activeTab} />
       )}
@@ -479,6 +529,7 @@ function App() {
         <Settings
           accountId={currentAccount?.id}
           accountInfo={accountInfo}
+          userQuotes={userQuotes}
           onBack={() => setActiveTab('Trade')}
           onRefresh={() => {
             if (currentAccount) {
