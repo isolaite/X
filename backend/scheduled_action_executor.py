@@ -59,11 +59,15 @@ def execute_scheduled_actions(account_id: str, broker, symbol: str = 'XAUUSD') -
                 result = close_all(account_id, broker)
             elif action_type == 'buy':
                 volume = params.get('volume', 0.01)
-                price = params.get('price')
+                # For market orders, don't use stored price - use current market price
+                # Only use stored price if it's explicitly set (for limit orders in future)
+                price = None  # Always use current market price for scheduled market orders
                 result = execute_buy(account_id, broker, symbol, volume, price)
             elif action_type == 'sell':
                 volume = params.get('volume', 0.01)
-                price = params.get('price')
+                # For market orders, don't use stored price - use current market price
+                # Only use stored price if it's explicitly set (for limit orders in future)
+                price = None  # Always use current market price for scheduled market orders
                 result = execute_sell(account_id, broker, symbol, volume, price)
             elif action_type == 'hedge':
                 result = hedge(account_id, broker, symbol)
@@ -119,10 +123,23 @@ def execute_scheduled_actions(account_id: str, broker, symbol: str = 'XAUUSD') -
                 errors.append(f"{action_type}: {error_msg}")
                 logger.error(f"Failed to execute scheduled action '{action_type}' for account {account_id}: {error_msg}")
                 
+                # For market orders (buy/sell), if price-related error, keep scheduled for retry
+                # The next execution cycle will use current market price (price=None)
+                if action_type in ('buy', 'sell'):
+                    price_error_keywords = ['price', 'slippage', 'off quotes', 'invalid price', 'no quotes', 'market closed']
+                    if any(keyword in error_msg.lower() for keyword in price_error_keywords):
+                        logger.info(f"Price-related error for {action_type}, will retry on next execution cycle with current market price")
+                        # Keep action scheduled for retry - don't remove it
+                        continue
+                
+                # For other actions or non-price errors, keep scheduled for potential retry
+                # Only remove if explicitly successful
+                
         except Exception as e:
             error_msg = f"Error executing scheduled action '{action_type}': {str(e)}"
             errors.append(error_msg)
             logger.error(error_msg, exc_info=True)
+            # Keep scheduled for retry on exception
     
     logger.info(f"Executed {executed}/{len(scheduled_actions)} scheduled actions for account {account_id}")
     return {'executed': executed, 'results': results, 'errors': errors}

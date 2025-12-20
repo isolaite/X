@@ -10,6 +10,28 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
   const actionsPopupRef = useRef(null)
   const [silentMode, setSilentMode] = useState(false)
   const [oppMode, setOppMode] = useState(false)
+  const [showMarketOrderModal, setShowMarketOrderModal] = useState(false)
+  const [marketOrderType, setMarketOrderType] = useState(null) // 'buy' or 'sell'
+  const [marketOrderSymbol, setMarketOrderSymbol] = useState(symbol || 'XAUUSD')
+  const [marketOrderVolume, setMarketOrderVolume] = useState('0.01')
+  const [marketOrderTp, setMarketOrderTp] = useState('')
+  const [marketOrderSl, setMarketOrderSl] = useState('')
+  const [marketOrderAlertPrice, setMarketOrderAlertPrice] = useState('')
+  const [userQuotes, setUserQuotes] = useState([])
+  const [showAlertModal, setShowAlertModal] = useState(false)
+  const [alertSymbol, setAlertSymbol] = useState(symbol || 'XAUUSD')
+  const [alertPrice, setAlertPrice] = useState('')
+  const [showStopAlertModal, setShowStopAlertModal] = useState(false)
+  const [stopAlertType, setStopAlertType] = useState('trade') // 'trade' or 'equity'
+  const [stopAlertTradeSymbolFilter, setStopAlertTradeSymbolFilter] = useState('all')
+  const [stopAlertSelectedTicket, setStopAlertSelectedTicket] = useState(null)
+  const [stopAlertTradePrice, setStopAlertTradePrice] = useState('')
+  const [stopAlertEquityTarget, setStopAlertEquityTarget] = useState('')
+  const [stopAlertCloseAll, setStopAlertCloseAll] = useState(true)
+  const [stopAlertStopBot, setStopAlertStopBot] = useState(true)
+  const [alertCurrentPrice, setAlertCurrentPrice] = useState(null)
+  const [showScheduledActionsModal, setShowScheduledActionsModal] = useState(false)
+  const [scheduledActionsList, setScheduledActionsList] = useState([])
   const [tradePrices, setTradePrices] = useState({ sellPrice: '0.00', buyPrice: '0.00' })
   const [footerVolume, setFooterVolume] = useState('0.01')
   const [isFooterVolumeEditing, setIsFooterVolumeEditing] = useState(false)
@@ -757,6 +779,76 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
       loadClearedTrades()
     }
   }, [accountId, loadClearedTrades])
+
+  // Load user quotes for symbol selector
+  useEffect(() => {
+    const loadUserQuotes = async () => {
+      try {
+        const quotes = await api.getUserQuotes()
+        setUserQuotes(quotes || [])
+      } catch (error) {
+        console.error('Error loading user quotes:', error)
+        setUserQuotes([])
+      }
+    }
+    loadUserQuotes()
+  }, [])
+
+  // Load current price when alert modal opens or symbol changes
+  useEffect(() => {
+    if (showAlertModal && alertSymbol) {
+      const loadCurrentPrice = async () => {
+        try {
+          const tick = await api.getPublicMarketTick(alertSymbol)
+          const price = tick?.last || tick?.bid || tick?.ask || null
+          setAlertCurrentPrice(price)
+        } catch (error) {
+          console.warn('Could not fetch current price:', error)
+          setAlertCurrentPrice(null)
+        }
+      }
+      loadCurrentPrice()
+    } else if (!showAlertModal) {
+      setAlertCurrentPrice(null)
+    }
+  }, [showAlertModal, alertSymbol])
+
+  // Load scheduled actions when modal opens
+  useEffect(() => {
+    if (showScheduledActionsModal && accountId) {
+      const loadScheduledActions = async () => {
+        try {
+          const response = await api.getScheduledActions(accountId)
+          // API returns {ok: true, actions: {...}} where actions is a dictionary
+          // Convert dictionary to array of action objects
+          const actionsDict = response?.actions || {}
+          let actionsArray = []
+          
+          if (actionsDict && typeof actionsDict === 'object' && !Array.isArray(actionsDict)) {
+            // Convert dictionary to array
+            actionsArray = Object.values(actionsDict).map(action => ({
+              type: action.type || action,
+              action_type: action.type || action,
+              params: action.params || {},
+              timestamp: action.timestamp || null
+            }))
+          } else if (Array.isArray(actionsDict)) {
+            // Already an array
+            actionsArray = actionsDict
+          }
+          
+          setScheduledActionsList(actionsArray)
+        } catch (error) {
+          console.error('Error loading scheduled actions:', error)
+          setScheduledActionsList([])
+        }
+      }
+      loadScheduledActions()
+      // Refresh every 2 seconds while modal is open
+      const interval = setInterval(loadScheduledActions, 2000)
+      return () => clearInterval(interval)
+    }
+  }, [showScheduledActionsModal, accountId])
   
   // Load closed trades and messages when accountId changes or account connection status changes
   useEffect(() => {
@@ -1152,6 +1244,51 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
     }
   }
 
+  // Show only cleared trades that match the current filter
+  const showFilteredClearedTrades = async (tradeType) => {
+    if (tradeType === 'closed') {
+      // Get all closed trades
+      const allTrades = [...closedTrades]
+      // Get all cleared trades
+      const clearedTickets = clearedClosedTrades
+      // Find cleared trades that match the current filter
+      const filteredClearedTrades = allTrades.filter(trade => {
+        const isCleared = clearedTickets.has(Number(trade.ticket))
+        const matchesFilter = tradeMatchesFilter(trade, true) // true = isClosed
+        return isCleared && matchesFilter
+      })
+      // Remove only the filtered cleared trades from the cleared set
+      const filteredClearedTickets = new Set(filteredClearedTrades.map(t => Number(t.ticket)))
+      const newCleared = new Set([...clearedTickets].filter(ticket => !filteredClearedTickets.has(ticket)))
+      setClearedClosedTrades(newCleared)
+      await saveClearedTrades(newCleared, 'closed')
+      // If all cleared trades are now restored, set showAllTrades to true
+      if (newCleared.size === 0) {
+        setShowAllTrades(prev => ({ ...prev, closed: true }))
+      }
+    } else if (tradeType === 'open') {
+      // Get all open trades
+      const allTrades = [...(trades || [])]
+      // Get all cleared trades
+      const clearedTickets = clearedOpenTrades
+      // Find cleared trades that match the current filter
+      const filteredClearedTrades = allTrades.filter(trade => {
+        const isCleared = clearedTickets.has(Number(trade.ticket))
+        const matchesFilter = tradeMatchesFilter(trade, false) // false = isOpen
+        return isCleared && matchesFilter
+      })
+      // Remove only the filtered cleared trades from the cleared set
+      const filteredClearedTickets = new Set(filteredClearedTrades.map(t => Number(t.ticket)))
+      const newCleared = new Set([...clearedTickets].filter(ticket => !filteredClearedTickets.has(ticket)))
+      setClearedOpenTrades(newCleared)
+      await saveClearedTrades(newCleared, 'open')
+      // If all cleared trades are now restored, set showAllTrades to true
+      if (newCleared.size === 0) {
+        setShowAllTrades(prev => ({ ...prev, open: true }))
+      }
+    }
+  }
+
   const clearClosedTrades = () => {
     clearTrades('closed')
   }
@@ -1447,15 +1584,9 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
 
   const handleTabClick = (tab) => {
     if (activeTab === tab) {
-      // When closing the user messages tab, mark all currently visible messages as viewed
-      if (tab === 'user') {
-        setViewedUserMessages(prev => {
-          const newSet = new Set(prev)
-          userMessages.forEach(msg => newSet.add(msg))
-          return newSet
-        })
-      }
       setActiveTab(null) // Close if clicking the same tab that's already open
+      // When closing the user messages tab, mark all currently visible messages as viewed
+      // This is handled by the useEffect that watches activeTab changes (below)
       setOpenedFromTradePage(false) // Reset when closing
     } else {
       setActiveTab(tab) // Switch to the selected tab (keep popup open)
@@ -1866,12 +1997,9 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
               <div className="actions-popup-row">
                 <button 
                   className={`action-popup-btn ${scheduledActions.has('alert') ? 'has-scheduled' : ''}`}
-                  onClick={async () => {
-                    await handleAction('alert', async () => {
-                      // TODO: Implement alert functionality
-                      // Example: await api.tradeAlert({ account_id: accountId, enabled: true })
-                      console.log('Alert clicked')
-                    })
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setShowAlertModal(true)
                     setShowActionsPopup(false)
                   }}
                 >
@@ -1880,12 +2008,9 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                 </button>
                 <button 
                   className={`action-popup-btn ${scheduledActions.has('stop_alert') ? 'has-scheduled' : ''}`}
-                  onClick={async () => {
-                    await handleAction('stop_alert', async () => {
-                      // TODO: Implement stop alert functionality
-                      // Example: await api.tradeAlert({ account_id: accountId, enabled: false })
-                      console.log('Stop Alert clicked')
-                    })
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setShowStopAlertModal(true)
                     setShowActionsPopup(false)
                   }}
                 >
@@ -1893,9 +2018,438 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                   {scheduledActions.has('stop_alert') && <span className="scheduled-action-indicator"></span>}
                 </button>
               </div>
+              <div className="actions-popup-row">
+                <button 
+                  className="action-popup-btn"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setShowScheduledActionsModal(true)
+                    setShowActionsPopup(false)
+                  }}
+                  style={{ background: '#6366f1', color: 'white' }}
+                >
+                  Schedule
+                </button>
+                <button 
+                  className="action-popup-btn"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setMarketOrderType('buy')
+                    setShowMarketOrderModal(true)
+                    setShowActionsPopup(false)
+                  }}
+                  style={{ background: '#10b981', color: 'white' }}
+                >
+                  Market Buy
+                </button>
+                <button 
+                  className="action-popup-btn"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setMarketOrderType('sell')
+                    setShowMarketOrderModal(true)
+                    setShowActionsPopup(false)
+                  }}
+                  style={{ background: '#ef4444', color: 'white' }}
+                >
+                  Market Sell
+                </button>
+              </div>
             </div>
           )}
         </div>
+
+        {/* Market Order Modal */}
+        {showMarketOrderModal && (
+          <div 
+            className="market-order-modal-overlay"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setShowMarketOrderModal(false)
+                setMarketOrderType(null)
+              }
+            }}
+            style={{
+              position: 'fixed',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              background: 'rgba(0, 0, 0, 0.7)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 10020,
+              backdropFilter: 'blur(4px)'
+            }}
+          >
+            <div 
+              className="market-order-modal"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                background: 'var(--card-bg)',
+                border: '1px solid var(--border-color)',
+                borderRadius: '8px',
+                padding: '24px',
+                minWidth: '400px',
+                maxWidth: '500px',
+                boxShadow: '0 4px 12px rgba(0, 0, 0, 0.3)',
+                zIndex: 10021
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+                <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: marketOrderType === 'buy' ? '#10b981' : '#ef4444' }}>
+                  Market {marketOrderType === 'buy' ? 'Buy' : 'Sell'} Order
+                </h2>
+                <button
+                  onClick={() => {
+                    setShowMarketOrderModal(false)
+                    setMarketOrderType(null)
+                  }}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    fontSize: '20px',
+                    cursor: 'pointer',
+                    color: 'var(--text-secondary)',
+                    padding: '0',
+                    width: '24px',
+                    height: '24px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {/* Symbol Selector */}
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                    Trading Pair
+                  </label>
+                  <select
+                    value={marketOrderSymbol}
+                    onChange={(e) => setMarketOrderSymbol(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '8px',
+                      fontSize: '14px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '4px',
+                      background: 'var(--bg-color)',
+                      color: 'var(--text-color)'
+                    }}
+                  >
+                    {userQuotes.length > 0 ? (
+                      userQuotes.map((quote) => (
+                        <option key={quote.symbol || quote} value={quote.symbol || quote}>
+                          {quote.symbol || quote}
+                        </option>
+                      ))
+                    ) : (
+                      <option value={symbol || 'XAUUSD'}>{symbol || 'XAUUSD'}</option>
+                    )}
+                  </select>
+                </div>
+
+                {/* Volume */}
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                    Volume
+                  </label>
+                  <input
+                    type="number"
+                    value={marketOrderVolume}
+                    onChange={(e) => setMarketOrderVolume(e.target.value)}
+                    min="0.01"
+                    step="0.01"
+                    style={{
+                      width: '100%',
+                      padding: '8px',
+                      fontSize: '14px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '4px',
+                      background: 'var(--bg-color)',
+                      color: 'var(--text-color)'
+                    }}
+                  />
+                </div>
+
+                {/* TP */}
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                    Take Profit (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={marketOrderTp}
+                    onChange={(e) => setMarketOrderTp(e.target.value)}
+                    placeholder="e.g., +10 or 4338.16"
+                    style={{
+                      width: '100%',
+                      padding: '8px',
+                      fontSize: '14px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '4px',
+                      background: 'var(--bg-color)',
+                      color: 'var(--text-color)'
+                    }}
+                  />
+                </div>
+
+                {/* SL */}
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                    Stop Loss (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={marketOrderSl}
+                    onChange={(e) => setMarketOrderSl(e.target.value)}
+                    placeholder="e.g., -5 or 4328.16"
+                    style={{
+                      width: '100%',
+                      padding: '8px',
+                      fontSize: '14px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '4px',
+                      background: 'var(--bg-color)',
+                      color: 'var(--text-color)'
+                    }}
+                  />
+                </div>
+
+                {/* Alert Price */}
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                    Alert Price (optional)
+                  </label>
+                  <input
+                    type="number"
+                    value={marketOrderAlertPrice}
+                    onChange={(e) => setMarketOrderAlertPrice(e.target.value)}
+                    placeholder="Price to trigger alert"
+                    step="0.01"
+                    style={{
+                      width: '100%',
+                      padding: '8px',
+                      fontSize: '14px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '4px',
+                      background: 'var(--bg-color)',
+                      color: 'var(--text-color)'
+                    }}
+                  />
+                </div>
+
+                {/* Submit Button */}
+                <button
+                  onClick={async () => {
+                    try {
+                      const volume = parseFloat(marketOrderVolume)
+                      if (isNaN(volume) || volume <= 0) {
+                        if (window.addUserMessage) {
+                          window.addUserMessage('Please enter a valid volume', 'error')
+                        }
+                        return
+                      }
+
+                      // Check if trading is live
+                      let tradingLive = true
+                      try {
+                        const liveStatus = await api.isTradingLive(accountId)
+                        tradingLive = liveStatus?.live || false
+                      } catch (error) {
+                        console.warn('Could not check trading status, assuming live:', error)
+                        tradingLive = true
+                      }
+
+                      // Get current price for relative TP/SL calculation
+                      let currentPrice = null
+                      try {
+                        const tick = await api.getPublicMarketTick(marketOrderSymbol)
+                        currentPrice = tick?.last || tick?.bid || tick?.ask || null
+                      } catch (error) {
+                        console.warn('Could not fetch current price, will use absolute TP/SL only:', error)
+                      }
+
+                      // If trading is not live, schedule the order instead of placing it immediately
+                      if (!tradingLive) {
+                        // Schedule the market order (don't store price - will use current market price on execution)
+                        await api.scheduleAction(accountId, marketOrderType, {
+                          volume: volume,
+                          symbol: marketOrderSymbol,
+                          // Store TP/SL params for later application after order executes
+                          tp: marketOrderTp.trim() || null,
+                          sl: marketOrderSl.trim() || null,
+                          alert_price: marketOrderAlertPrice.trim() || null
+                        })
+                        
+                        if (window.addUserMessage) {
+                          window.addUserMessage(
+                            `Market ${marketOrderType === 'buy' ? 'Buy' : 'Sell'} order scheduled for ${marketOrderSymbol} (will execute when trading goes live)`,
+                            'success'
+                          )
+                        }
+                        
+                        // Close modal and reset form
+                        setShowMarketOrderModal(false)
+                        setMarketOrderType(null)
+                        setMarketOrderVolume('0.01')
+                        setMarketOrderTp('')
+                        setMarketOrderSl('')
+                        setMarketOrderAlertPrice('')
+                        if (onRefresh) onRefresh()
+                        return
+                      }
+
+                      // Place market order (trading is live)
+                      let result
+                      if (marketOrderType === 'buy') {
+                        result = await api.manualBuy(accountId, volume, marketOrderSymbol)
+                      } else {
+                        result = await api.manualSell(accountId, volume, marketOrderSymbol)
+                      }
+
+                      // Get the ticket and execution price from the result
+                      const ticket = result?.ticket || result?.order?.ticket
+                      const executionPrice = result?.price || result?.order?.price || currentPrice
+                      
+                      if (!ticket) {
+                        throw new Error('No ticket returned from order')
+                      }
+
+                      // Set TP/SL if provided
+                      if (marketOrderTp.trim() || marketOrderSl.trim()) {
+                        // Parse TP/SL values (handle relative values like +10 or -5)
+                        let tpValue = null
+                        let slValue = null
+
+                        if (marketOrderTp.trim()) {
+                          const tpStr = marketOrderTp.trim()
+                          if (tpStr.startsWith('+') || tpStr.startsWith('-')) {
+                            // Relative value - calculate from execution price
+                            if (executionPrice) {
+                              const relativeValue = parseFloat(tpStr)
+                              if (marketOrderType === 'buy') {
+                                tpValue = executionPrice + relativeValue
+                              } else {
+                                tpValue = executionPrice - relativeValue // For SELL, TP is lower
+                              }
+                            } else {
+                              if (window.addUserMessage) {
+                                window.addUserMessage('Could not calculate relative TP - current price unavailable. Please use absolute price.', 'warning')
+                              }
+                            }
+                          } else {
+                            tpValue = parseFloat(tpStr)
+                          }
+                        }
+
+                        if (marketOrderSl.trim()) {
+                          const slStr = marketOrderSl.trim()
+                          if (slStr.startsWith('+') || slStr.startsWith('-')) {
+                            // Relative value - calculate from execution price
+                            if (executionPrice) {
+                              const relativeValue = parseFloat(slStr)
+                              if (marketOrderType === 'buy') {
+                                slValue = executionPrice + relativeValue // For BUY, negative SL means lower price
+                              } else {
+                                slValue = executionPrice - relativeValue // For SELL, positive SL means higher price
+                              }
+                            } else {
+                              if (window.addUserMessage) {
+                                window.addUserMessage('Could not calculate relative SL - current price unavailable. Please use absolute price.', 'warning')
+                              }
+                            }
+                          } else {
+                            slValue = parseFloat(slStr)
+                          }
+                        }
+
+                        // If we have absolute values, set TP/SL
+                        if (tpValue !== null || slValue !== null) {
+                          try {
+                            await api.modifyPosition(accountId, ticket, slValue, tpValue)
+                          } catch (error) {
+                            console.error('Error setting TP/SL:', error)
+                            if (window.addUserMessage) {
+                              window.addUserMessage(`Order placed but failed to set TP/SL: ${error.message}`, 'warning')
+                            }
+                          }
+                        }
+                      }
+
+                      // Set alert if provided
+                      if (marketOrderAlertPrice.trim()) {
+                        const alertPrice = parseFloat(marketOrderAlertPrice)
+                        if (!isNaN(alertPrice)) {
+                          try {
+                            await api.tradeAlert({
+                              account_id: accountId,
+                              symbol: marketOrderSymbol,
+                              price: alertPrice,
+                              ticket: ticket,
+                              message: `Alert: ${marketOrderSymbol} reached ${alertPrice}`
+                            })
+                          } catch (error) {
+                            console.error('Error setting alert:', error)
+                            if (window.addUserMessage) {
+                              window.addUserMessage(`Order placed but failed to set alert: ${error.message}`, 'warning')
+                            }
+                          }
+                        }
+                      }
+
+                      // Success message
+                      if (window.addUserMessage) {
+                        window.addUserMessage(
+                          `Market ${marketOrderType === 'buy' ? 'Buy' : 'Sell'} order placed successfully for ${marketOrderSymbol} (Ticket: ${ticket})`,
+                          'success'
+                        )
+                      }
+
+                      // Close modal and reset form
+                      setShowMarketOrderModal(false)
+                      setMarketOrderType(null)
+                      setMarketOrderVolume('0.01')
+                      setMarketOrderTp('')
+                      setMarketOrderSl('')
+                      setMarketOrderAlertPrice('')
+
+                      // Refresh trades
+                      if (onRefresh) {
+                        setTimeout(() => onRefresh(), 500)
+                      }
+                    } catch (error) {
+                      console.error('Error placing market order:', error)
+                      if (window.addUserMessage) {
+                        window.addUserMessage(`Error placing order: ${error.message || 'Unknown error'}`, 'error')
+                      }
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '12px',
+                    fontSize: '14px',
+                    fontWeight: '600',
+                    background: marketOrderType === 'buy' ? '#10b981' : '#ef4444',
+                    color: 'white',
+                    border: 'none',
+                    borderRadius: '6px',
+                    cursor: 'pointer',
+                    marginTop: '8px'
+                  }}
+                >
+                  Place {marketOrderType === 'buy' ? 'Buy' : 'Sell'} Order
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Popup modal for messages */}
@@ -2005,7 +2559,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
               // Don't close if clicking on an input field or button
               const target = e.target
               if (target.tagName === 'INPUT' || target.tagName === 'BUTTON' || target.closest('input') || target.closest('button')) {
-                e.stopPropagation()
+                      e.stopPropagation()
                 return
               }
               // Only close if clicking directly on overlay, not on popup content
@@ -2017,7 +2571,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
               // Don't capture mousedown on input fields or buttons
               const target = e.target
               if (target.tagName === 'INPUT' || target.tagName === 'BUTTON' || target.closest('input') || target.closest('button')) {
-                e.stopPropagation()
+                      e.stopPropagation()
                 return
               }
             }}
@@ -2078,18 +2632,33 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                       <option value="night">Night (9pm-6am)</option>
                     </select>
                     
-                    {/* Show Button */}
+                    {/* Show Button - only show when trades are hidden, restores only filtered cleared trades */}
                     {!showAllTrades[activeTab === 'trades' ? 'open' : 'closed'] && (
                   <button 
                     className="btn btn-secondary" 
                     onClick={(e) => {
                       e.stopPropagation()
-                          showAllTradesAction(activeTab === 'trades' ? 'open' : 'closed')
+                          showFilteredClearedTrades(activeTab === 'trades' ? 'open' : 'closed')
                         }}
                         style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
-                        title="Show all trades"
+                        title="Show cleared trades matching current filter"
                       >
                         Show
+                      </button>
+                    )}
+                    
+                    {/* Show All Button - always visible for closed trades */}
+                    {activeTab === 'closedTrades' && (
+                  <button 
+                    className="btn btn-secondary" 
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      showAllTradesAction('closed')
+                    }}
+                    style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
+                    title="Show all closed trades (restore cleared trades)"
+                  >
+                    Show All
                       </button>
                     )}
                     
@@ -2996,6 +3565,813 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
           </div>
         </div>
         </>
+      )}
+
+      {/* Alert Modal */}
+      {showAlertModal && (
+        <div 
+          className="alert-modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowAlertModal(false)
+            }
+          }}
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: 'rgba(0, 0, 0, 0.7)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10020,
+            backdropFilter: 'blur(4px)'
+          }}
+        >
+          <div 
+            className="alert-modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: 'var(--card-bg)',
+              border: '1px solid var(--border-color)',
+              borderRadius: '8px',
+              padding: '24px',
+              minWidth: '400px',
+              maxWidth: '500px',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.3)',
+              zIndex: 10021
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+              <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: 'var(--text-color)' }}>
+                Set Price Alert
+              </h2>
+              <button
+                onClick={() => setShowAlertModal(false)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  fontSize: '20px',
+                  cursor: 'pointer',
+                  color: 'var(--text-secondary)',
+                  padding: '0',
+                  width: '24px',
+                  height: '24px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {/* Symbol Selector */}
+              <div>
+                <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                  Trading Pair
+                </label>
+                <select
+                  value={alertSymbol}
+                  onChange={async (e) => {
+                    setAlertSymbol(e.target.value)
+                    // Fetch current price for the selected symbol
+                    try {
+                      const tick = await api.getPublicMarketTick(e.target.value)
+                      const price = tick?.last || tick?.bid || tick?.ask || null
+                      setAlertCurrentPrice(price)
+                    } catch (error) {
+                      console.warn('Could not fetch current price:', error)
+                      setAlertCurrentPrice(null)
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '8px',
+                    fontSize: '14px',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '4px',
+                    background: 'var(--bg-color)',
+                    color: 'var(--text-color)'
+                  }}
+                >
+                  {userQuotes.length > 0 ? (
+                    userQuotes.map((quote) => (
+                      <option key={quote.symbol || quote} value={quote.symbol || quote}>
+                        {quote.symbol || quote}
+                      </option>
+                    ))
+                  ) : (
+                    <option value={symbol || 'XAUUSD'}>{symbol || 'XAUUSD'}</option>
+                  )}
+                </select>
+            </div>
+
+              {/* Current Price Display */}
+              {alertCurrentPrice && (
+                <div style={{
+                  padding: '8px',
+                  background: 'var(--bg-color)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '4px',
+                  fontSize: '14px'
+                }}>
+                  <span style={{ color: 'var(--text-secondary)', fontSize: '12px' }}>Current Price: </span>
+                  <span style={{ color: 'var(--text-color)', fontWeight: '600' }}>{alertCurrentPrice.toFixed(5)}</span>
+          </div>
+              )}
+
+              {/* Alert Price */}
+              <div>
+                <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                  Alert Price (absolute price or relative currency with + or -)
+                </label>
+                <input
+                  type="text"
+                  value={alertPrice}
+                  onChange={(e) => setAlertPrice(e.target.value)}
+                  placeholder={alertCurrentPrice ? `e.g., ${(alertCurrentPrice + 10).toFixed(5)} or +10` : "e.g., 4338.16 or +10"}
+                  style={{
+                    width: '100%',
+                    padding: '8px',
+                    fontSize: '14px',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '4px',
+                    background: 'var(--bg-color)',
+                    color: 'var(--text-color)'
+                  }}
+                />
+              </div>
+
+              {/* Submit Button */}
+              <button
+                onClick={async () => {
+                  try {
+                    let price = null
+                    const priceStr = alertPrice.trim()
+                    
+                    if (!priceStr) {
+                      if (window.addUserMessage) {
+                        window.addUserMessage('Please enter an alert price', 'error')
+                      }
+                      return
+                    }
+
+                    // Check if it's a relative value (starts with + or -)
+                    if (priceStr.startsWith('+') || priceStr.startsWith('-')) {
+                      if (!alertCurrentPrice) {
+                        if (window.addUserMessage) {
+                          window.addUserMessage('Current price not available. Please enter an absolute price.', 'error')
+                        }
+                        return
+                      }
+                      const relativeValue = parseFloat(priceStr)
+                      if (isNaN(relativeValue)) {
+                        if (window.addUserMessage) {
+                          window.addUserMessage('Please enter a valid relative price (e.g., +10 or -5)', 'error')
+                        }
+                        return
+                      }
+                      price = alertCurrentPrice + relativeValue
+                    } else {
+                      price = parseFloat(priceStr)
+                      if (isNaN(price) || price <= 0) {
+                        if (window.addUserMessage) {
+                          window.addUserMessage('Please enter a valid alert price', 'error')
+                        }
+                        return
+                      }
+                    }
+
+                    await api.tradeAlert({
+                      account_id: accountId,
+                      symbol: alertSymbol,
+                      price: price,
+                      message: `Alert: ${alertSymbol} reached ${price.toFixed(5)}`
+                    })
+
+                    if (window.addUserMessage) {
+                      window.addUserMessage(`Price alert set for ${alertSymbol} at ${price.toFixed(5)}`, 'success')
+                    }
+
+                    setShowAlertModal(false)
+                    setAlertPrice('')
+                    setAlertCurrentPrice(null)
+                  } catch (error) {
+                    console.error('Error setting alert:', error)
+                    if (window.addUserMessage) {
+                      window.addUserMessage(`Error setting alert: ${error.message || 'Unknown error'}`, 'error')
+                    }
+                  }
+                }}
+                style={{
+                  width: '100%',
+                  padding: '12px',
+                  fontSize: '14px',
+                  fontWeight: '600',
+                  background: '#3b82f6',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  marginTop: '8px'
+                }}
+              >
+                Set Alert
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stop Alert Modal */}
+      {showStopAlertModal && (
+        <div 
+          className="stop-alert-modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowStopAlertModal(false)
+            }
+          }}
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: 'rgba(0, 0, 0, 0.7)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10020,
+            backdropFilter: 'blur(4px)'
+          }}
+        >
+          <div 
+            className="stop-alert-modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: 'var(--card-bg)',
+              border: '1px solid var(--border-color)',
+              borderRadius: '8px',
+              padding: '24px',
+              minWidth: '500px',
+              maxWidth: '700px',
+              maxHeight: '80vh',
+              overflowY: 'auto',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.3)',
+              zIndex: 10021
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+              <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: 'var(--text-color)' }}>
+                Set Stop Alert
+              </h2>
+              <button
+                onClick={() => setShowStopAlertModal(false)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  fontSize: '20px',
+                  cursor: 'pointer',
+                  color: 'var(--text-secondary)',
+                  padding: '0',
+                  width: '24px',
+                  height: '24px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            {/* Tab Selector */}
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', borderBottom: '1px solid var(--border-color)' }}>
+              <button
+                onClick={() => setStopAlertType('trade')}
+                style={{
+                  padding: '8px 16px',
+                  background: stopAlertType === 'trade' ? 'var(--primary-color)' : 'transparent',
+                  color: stopAlertType === 'trade' ? 'white' : 'var(--text-color)',
+                  border: 'none',
+                  borderBottom: stopAlertType === 'trade' ? '2px solid var(--primary-color)' : '2px solid transparent',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  fontWeight: '500'
+                }}
+              >
+                Trade Price Alert
+              </button>
+              <button
+                onClick={() => setStopAlertType('equity')}
+                style={{
+                  padding: '8px 16px',
+                  background: stopAlertType === 'equity' ? 'var(--primary-color)' : 'transparent',
+                  color: stopAlertType === 'equity' ? 'white' : 'var(--text-color)',
+                  border: 'none',
+                  borderBottom: stopAlertType === 'equity' ? '2px solid var(--primary-color)' : '2px solid transparent',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  fontWeight: '500'
+                }}
+              >
+                Equity Alert
+              </button>
+            </div>
+
+            {/* Trade Price Alert Tab */}
+            {stopAlertType === 'trade' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {/* Symbol Filter */}
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                    Filter by Trading Pair
+                  </label>
+                  <select
+                    value={stopAlertTradeSymbolFilter}
+                    onChange={(e) => {
+                      setStopAlertTradeSymbolFilter(e.target.value)
+                      setStopAlertSelectedTicket(null)
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '8px',
+                      fontSize: '14px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '4px',
+                      background: 'var(--bg-color)',
+                      color: 'var(--text-color)'
+                    }}
+                  >
+                    <option value="all">All Trading Pairs</option>
+                    {Array.from(new Set((trades || []).map(t => t.symbol))).map(sym => (
+                      <option key={sym} value={sym}>{sym}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Open Trades List */}
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                    Select Trade
+                  </label>
+                  <div style={{
+                    maxHeight: '200px',
+                    overflowY: 'auto',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '4px',
+                    background: 'var(--bg-color)'
+                  }}>
+                    {(() => {
+                      const filteredTrades = (trades || []).filter(t => 
+                        stopAlertTradeSymbolFilter === 'all' || t.symbol === stopAlertTradeSymbolFilter
+                      )
+                      if (filteredTrades.length === 0) {
+                        return (
+                          <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                            No open trades found
+                          </div>
+                        )
+                      }
+                      return filteredTrades.map(trade => (
+                        <div
+                          key={trade.ticket}
+                          onClick={() => setStopAlertSelectedTicket(trade.ticket)}
+                          style={{
+                            padding: '12px',
+                            borderBottom: '1px solid var(--border-color)',
+                            cursor: 'pointer',
+                            background: stopAlertSelectedTicket === trade.ticket ? 'var(--primary-color)' : 'transparent',
+                            color: stopAlertSelectedTicket === trade.ticket ? 'white' : 'var(--text-color)'
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div>
+                              <div style={{ fontWeight: '600' }}>{trade.symbol} {trade.direction}</div>
+                              <div style={{ fontSize: '12px', opacity: 0.8 }}>Ticket: {trade.ticket} | Volume: {trade.volume} | Price: {trade.price_current?.toFixed(5) || trade.price_open?.toFixed(5)}</div>
+                            </div>
+                            {stopAlertSelectedTicket === trade.ticket && (
+                              <i className="fa-solid fa-check" style={{ marginLeft: '8px' }}></i>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    })()}
+                  </div>
+                </div>
+
+                {/* Alert Price */}
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                    Alert Price
+                  </label>
+                  <input
+                    type="number"
+                    value={stopAlertTradePrice}
+                    onChange={(e) => setStopAlertTradePrice(e.target.value)}
+                    placeholder="Price to trigger alert"
+                    step="0.01"
+                    style={{
+                      width: '100%',
+                      padding: '8px',
+                      fontSize: '14px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '4px',
+                      background: 'var(--bg-color)',
+                      color: 'var(--text-color)'
+                    }}
+                  />
+                </div>
+
+                {/* Submit Button */}
+                <button
+                  onClick={async () => {
+                    try {
+                      if (!stopAlertSelectedTicket) {
+                        if (window.addUserMessage) {
+                          window.addUserMessage('Please select a trade', 'error')
+                        }
+                        return
+                      }
+                      const price = parseFloat(stopAlertTradePrice)
+                      if (isNaN(price) || price <= 0) {
+                        if (window.addUserMessage) {
+                          window.addUserMessage('Please enter a valid alert price', 'error')
+                        }
+                        return
+                      }
+
+                      const selectedTrade = (trades || []).find(t => t.ticket === stopAlertSelectedTicket)
+                      if (!selectedTrade) {
+                        throw new Error('Selected trade not found')
+                      }
+
+                      await api.tradeAlert({
+                        account_id: accountId,
+                        symbol: selectedTrade.symbol,
+                        price: price,
+                        ticket: stopAlertSelectedTicket,
+                        message: `Stop Alert: Trade ${stopAlertSelectedTicket} (${selectedTrade.symbol}) reached ${price}`
+                      })
+
+                      if (window.addUserMessage) {
+                        window.addUserMessage(`Stop alert set for trade ${stopAlertSelectedTicket} at ${price}`, 'success')
+                      }
+
+                      setShowStopAlertModal(false)
+                      setStopAlertSelectedTicket(null)
+                      setStopAlertTradePrice('')
+                      setStopAlertTradeSymbolFilter('all')
+                    } catch (error) {
+                      console.error('Error setting stop alert:', error)
+                      if (window.addUserMessage) {
+                        window.addUserMessage(`Error setting stop alert: ${error.message || 'Unknown error'}`, 'error')
+                      }
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '12px',
+                    fontSize: '14px',
+                    fontWeight: '600',
+                    background: '#ef4444',
+                    color: 'white',
+                    border: 'none',
+                    borderRadius: '6px',
+                    cursor: 'pointer',
+                    marginTop: '8px'
+                  }}
+                >
+                  Set Trade Stop Alert
+                </button>
+              </div>
+            )}
+
+            {/* Equity Alert Tab */}
+            {stopAlertType === 'equity' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {/* Current Equity Display */}
+                <div style={{
+                  padding: '12px',
+                  background: 'var(--bg-color)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '4px'
+                }}>
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Current Equity</div>
+                  <div style={{ fontSize: '18px', fontWeight: '600', color: 'var(--text-color)' }}>
+                    ${accountInfo?.equity?.toFixed(2) || '0.00'}
+                  </div>
+                </div>
+
+                {/* Target Equity */}
+                <div>
+                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: '500', color: 'var(--text-color)' }}>
+                    Target Equity
+                  </label>
+                  <input
+                    type="number"
+                    value={stopAlertEquityTarget}
+                    onChange={(e) => setStopAlertEquityTarget(e.target.value)}
+                    placeholder="Equity level to trigger alert"
+                    step="0.01"
+                    style={{
+                      width: '100%',
+                      padding: '8px',
+                      fontSize: '14px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '4px',
+                      background: 'var(--bg-color)',
+                      color: 'var(--text-color)'
+                    }}
+                  />
+                </div>
+
+                {/* Options */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={stopAlertCloseAll}
+                      onChange={(e) => setStopAlertCloseAll(e.target.checked)}
+                      style={{ cursor: 'pointer' }}
+                    />
+                    <span style={{ fontSize: '14px', color: 'var(--text-color)' }}>
+                      Close all positions when alert triggers
+                    </span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={stopAlertStopBot}
+                      onChange={(e) => setStopAlertStopBot(e.target.checked)}
+                      style={{ cursor: 'pointer' }}
+                    />
+                    <span style={{ fontSize: '14px', color: 'var(--text-color)' }}>
+                      Stop bot/trading when alert triggers
+                    </span>
+                  </label>
+                </div>
+
+                {/* Submit Button */}
+                <button
+                  onClick={async () => {
+                    try {
+                      const targetEquity = parseFloat(stopAlertEquityTarget)
+                      if (isNaN(targetEquity) || targetEquity <= 0) {
+                        if (window.addUserMessage) {
+                          window.addUserMessage('Please enter a valid target equity', 'error')
+                        }
+                        return
+                      }
+
+                      await api.equityAlert({
+                        account_id: accountId,
+                        target_equity: targetEquity,
+                        close_all: stopAlertCloseAll,
+                        stop_bot: stopAlertStopBot,
+                        message: `Equity Alert: Account equity reached ${targetEquity}. ${stopAlertCloseAll ? 'Closing all positions.' : ''} ${stopAlertStopBot ? 'Stopping bot.' : ''}`
+                      })
+
+                      if (window.addUserMessage) {
+                        window.addUserMessage(
+                          `Equity stop alert set at ${targetEquity}. ${stopAlertCloseAll ? 'Will close all positions. ' : ''}${stopAlertStopBot ? 'Will stop bot.' : ''}`,
+                          'success'
+                        )
+                      }
+
+                      setShowStopAlertModal(false)
+                      setStopAlertEquityTarget('')
+                      setStopAlertCloseAll(true)
+                      setStopAlertStopBot(true)
+                    } catch (error) {
+                      console.error('Error setting equity alert:', error)
+                      if (window.addUserMessage) {
+                        window.addUserMessage(`Error setting equity alert: ${error.message || 'Unknown error'}`, 'error')
+                      }
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '12px',
+                    fontSize: '14px',
+                    fontWeight: '600',
+                    background: '#ef4444',
+                    color: 'white',
+                    border: 'none',
+                    borderRadius: '6px',
+                    cursor: 'pointer',
+                    marginTop: '8px'
+                  }}
+                >
+                  Set Equity Stop Alert
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Scheduled Actions Modal */}
+      {showScheduledActionsModal && (
+        <div 
+          className="scheduled-actions-modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowScheduledActionsModal(false)
+            }
+          }}
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: 'rgba(0, 0, 0, 0.7)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10020,
+            backdropFilter: 'blur(4px)'
+          }}
+        >
+          <div 
+            className="scheduled-actions-modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: 'var(--card-bg)',
+              border: '1px solid var(--border-color)',
+              borderRadius: '8px',
+              padding: '24px',
+              minWidth: '500px',
+              maxWidth: '700px',
+              maxHeight: '80vh',
+              overflowY: 'auto',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.3)',
+              zIndex: 10021
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+              <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '600', color: 'var(--text-color)' }}>
+                Scheduled Actions
+              </h2>
+              <button
+                onClick={() => setShowScheduledActionsModal(false)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  fontSize: '20px',
+                  cursor: 'pointer',
+                  color: 'var(--text-secondary)',
+                  padding: '0',
+                  width: '24px',
+                  height: '24px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            {!Array.isArray(scheduledActionsList) || scheduledActionsList.length === 0 ? (
+              <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                No scheduled actions
+              </div>
+            ) : (
+              <>
+                <div style={{ marginBottom: '16px' }}>
+                  <button
+                    onClick={async () => {
+                      try {
+                        // Cancel all scheduled actions
+                        for (const action of scheduledActionsList) {
+                          try {
+                            const actionType = action.type || action.action_type || action
+                            if (actionType) {
+                              await api.cancelScheduledAction(accountId, actionType)
+                            }
+                          } catch (error) {
+                            console.error(`Error canceling action ${action.type || action.action_type}:`, error)
+                          }
+                        }
+                        if (window.addUserMessage) {
+                          window.addUserMessage('All scheduled actions canceled', 'success')
+                        }
+                        setScheduledActionsList([])
+                        if (onRefresh) onRefresh()
+                      } catch (error) {
+                        console.error('Error canceling all actions:', error)
+                        if (window.addUserMessage) {
+                          window.addUserMessage(`Error canceling actions: ${error.message || 'Unknown error'}`, 'error')
+                        }
+                      }
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '10px',
+                      fontSize: '14px',
+                      fontWeight: '600',
+                      background: '#ef4444',
+                      color: 'white',
+                      border: 'none',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      marginBottom: '16px'
+                    }}
+                  >
+                    Cancel All Scheduled Actions
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {Array.isArray(scheduledActionsList) && scheduledActionsList.length > 0 && scheduledActionsList.map((action, index) => (
+                    <div
+                      key={index}
+                      style={{
+                        padding: '16px',
+                        background: 'var(--bg-color)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '6px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center'
+                      }}
+                    >
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontWeight: '600', color: 'var(--text-color)', marginBottom: '4px' }}>
+                          {action.type || action.action_type || 'Unknown Action'}
+                        </div>
+                        {action.params && Object.keys(action.params).length > 0 && (
+                          <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                            {Object.entries(action.params).map(([key, value]) => {
+                              // Don't show price for buy/sell market orders (uses current market price on execution)
+                              if ((action.type === 'buy' || action.action_type === 'buy' || 
+                                   action.type === 'sell' || action.action_type === 'sell') && 
+                                  key === 'price') {
+                                return null
+                              }
+                              return (
+                                <span key={key} style={{ marginRight: '12px' }}>
+                                  {key}: {typeof value === 'object' ? JSON.stringify(value) : String(value)}
+                                </span>
+                              )
+                            })}
+                          </div>
+                        )}
+                        {action.timestamp && (
+                          <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                            Scheduled: {new Date(action.timestamp).toLocaleString()}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        onClick={async () => {
+                          try {
+                            await api.cancelScheduledAction(accountId, action.type || action.action_type)
+                            if (window.addUserMessage) {
+                              window.addUserMessage(`Canceled scheduled action: ${action.type || action.action_type}`, 'success')
+                            }
+                            // Remove from list
+                            setScheduledActionsList(prev => prev.filter((_, i) => i !== index))
+                            if (onRefresh) onRefresh()
+                          } catch (error) {
+                            console.error('Error canceling action:', error)
+                            if (window.addUserMessage) {
+                              window.addUserMessage(`Error canceling action: ${error.message || 'Unknown error'}`, 'error')
+                            }
+                          }
+                        }}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          fontSize: '18px',
+                          cursor: 'pointer',
+                          color: '#ef4444',
+                          padding: '4px 8px',
+                          marginLeft: '12px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: '32px',
+                          height: '32px'
+                        }}
+                        title="Cancel this action"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+        </div>
+        </>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Legacy messages div for compatibility (hidden) */}

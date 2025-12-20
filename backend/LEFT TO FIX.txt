@@ -1,0 +1,13 @@
+LEFT TO FIX
+
+
+he scheduled buy order will now:
+Use the current market price (4338.36) when executed, not the stored price (4338.16)
+Retry automatically if it fails due to price-related errors
+Execute when trading goes live
+Should I check where execute_scheduled_actions is called in your bot/strategy code to ensure it runs when trading resumes?
+
+
+add editing ability to the scheduled actions pop up so user can edit tp, sl, buy, alert etc. volume size.  
+
+ensure multiple schedule actions can be made at once.
