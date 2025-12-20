@@ -79,7 +79,8 @@ CREATE TABLE trade_control.user_messages (
     account_id VARCHAR(50) REFERENCES trade_control.accounts(id) ON DELETE CASCADE,
     message TEXT NOT NULL,
     message_type VARCHAR(20) DEFAULT 'note',       -- 'note', 'alert', 'warning'
-    created_at TIMESTAMPTZ DEFAULT now()
+    created_at TIMESTAMPTZ DEFAULT now(),
+    viewed_at TIMESTAMPTZ                          -- Timestamp when user viewed this message (NULL = not viewed)
 );
 
 -- Table: bot_messages
@@ -92,6 +93,35 @@ CREATE TABLE trade_control.bot_messages (
     level VARCHAR(10) DEFAULT 'INFO',              -- 'DEBUG', 'INFO', 'WARNING', 'ERROR'
     created_at TIMESTAMPTZ DEFAULT now()
 );
+
+-- Table: pending_sl_tp_modifications
+-- Stores pending TP/SL modifications that persist across display mode changes and server restarts
+CREATE TABLE trade_control.pending_sl_tp_modifications (
+    id BIGSERIAL PRIMARY KEY,
+    account_id VARCHAR(50) NOT NULL REFERENCES trade_control.accounts(id) ON DELETE CASCADE,
+    ticket BIGINT NOT NULL,                            -- Position ticket number
+    sl NUMERIC,                                        -- Pending Stop Loss price (NULL to remove)
+    tp NUMERIC,                                        -- Pending Take Profit price (NULL to remove)
+    status VARCHAR(20) DEFAULT 'pending',              -- 'pending', 'applied', 'failed'
+    scheduled_at TIMESTAMPTZ DEFAULT now(),           -- When the modification was scheduled
+    applied_at TIMESTAMPTZ,                           -- When the modification was successfully applied
+    error_message TEXT,                                -- Error message if application failed
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now(),
+    
+    -- Ensure one pending modification per ticket
+    UNIQUE (account_id, ticket)
+);
+
+CREATE INDEX idx_pending_sl_tp_account_ticket 
+    ON trade_control.pending_sl_tp_modifications(account_id, ticket);
+
+CREATE INDEX idx_pending_sl_tp_status 
+    ON trade_control.pending_sl_tp_modifications(account_id, status) 
+    WHERE status = 'pending';
+
+COMMENT ON TABLE trade_control.pending_sl_tp_modifications IS 
+    'Stores pending TP/SL modifications that will be applied when market opens or trading resumes. Values persist across display mode changes and server restarts.';
 
 -- Table: users
 -- Stores user accounts for API authentication
@@ -306,6 +336,7 @@ CREATE INDEX idx_accounts_trading_enabled ON trade_control.accounts(trading_enab
 CREATE INDEX idx_ui_state_account_id ON trade_control.ui_state(account_id);
 CREATE INDEX idx_user_messages_account_id ON trade_control.user_messages(account_id);
 CREATE INDEX idx_user_messages_created_at ON trade_control.user_messages(created_at);
+CREATE INDEX idx_user_messages_viewed_at ON trade_control.user_messages(account_id, viewed_at) WHERE viewed_at IS NULL;
 CREATE INDEX idx_bot_messages_account_id ON trade_control.bot_messages(account_id);
 CREATE INDEX idx_bot_messages_created_at ON trade_control.bot_messages(created_at);
 CREATE INDEX idx_api_sessions_token ON trade_control.api_sessions(session_token);

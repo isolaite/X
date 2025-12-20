@@ -481,15 +481,15 @@ class MT5Adapter(BrokerAdapter):
         ticket: int,
         sl: Optional[float] = None,
         tp: Optional[float] = None
-    ) -> bool:
+    ) -> OrderResult:
         """Modify position SL/TP via MT5."""
         if not self.is_connected():
-            return False
+            return OrderResult(success=False, error="Not connected to MT5")
         
         try:
             position = mt5.positions_get(ticket=ticket)
             if not position or len(position) == 0:
-                return False
+                return OrderResult(success=False, error=f"Position {ticket} not found")
             
             pos = position[0]
             request = {
@@ -504,9 +504,31 @@ class MT5Adapter(BrokerAdapter):
                 request["tp"] = tp
             
             result = mt5.order_send(request)
-            return result.retcode == mt5.TRADE_RETCODE_DONE
+            if result.retcode != mt5.TRADE_RETCODE_DONE:
+                # Get detailed error message from MT5
+                error_msg = f"MT5 error {result.retcode}: {result.comment or 'Unknown error'}"
+                # Add common error explanations based on retcode
+                # Note: MT5 retcodes are integers, check common ones
+                retcode = result.retcode
+                if retcode == 10016:  # TRADE_RETCODE_MARKET_CLOSED
+                    error_msg += " (Market is closed - cannot modify positions outside trading hours)"
+                elif retcode == 10014:  # TRADE_RETCODE_INVALID_STOPS
+                    error_msg += " (Invalid stop loss/take profit levels - too close to current price or invalid distance)"
+                elif retcode == 10015:  # TRADE_RETCODE_INVALID_PRICE
+                    error_msg += " (Invalid price level)"
+                elif retcode == 10019:  # TRADE_RETCODE_NO_MONEY
+                    error_msg += " (Insufficient margin)"
+                elif retcode == 10027:  # TRADE_RETCODE_OFF quotes
+                    error_msg += " (No quotes available - market may be closed or symbol unavailable)"
+                
+                self.logger.error(f"Failed to modify position {ticket}: MT5 retcode={result.retcode}, comment={result.comment}")
+                return OrderResult(success=False, error=error_msg)
+            
+            return OrderResult(success=True, ticket=ticket)
         except Exception as e:
-            self.logger.error(f"Failed to modify position {ticket}: {e}")
+            error_msg = f"Exception modifying position {ticket}: {str(e)}"
+            self.logger.error(error_msg, exc_info=True)
+            return OrderResult(success=False, error=error_msg)
             return False
     
     def close_position(self, ticket: int, volume: Optional[float] = None) -> bool:

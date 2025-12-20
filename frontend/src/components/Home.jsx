@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useCallback } from 'react'
 import Chart from './Chart'
 import ChatInput from './ChatInput'
 import TradeView from './TradeView'
@@ -32,6 +32,328 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     const saved = localStorage.getItem('tradePageChartTheme')
     return saved || 'dark'
   })
+  
+  // S/L and T/P display mode: 'currency' or 'price'
+  const [slTpDisplayMode, setSlTpDisplayMode] = useState(() => {
+    const saved = localStorage.getItem('slTpDisplayMode')
+    return saved || 'currency'
+  })
+  
+  // Listen for display mode changes from Settings
+  useEffect(() => {
+    const handleDisplayModeChange = (e) => {
+      // When display mode changes, preserve the cache - don't clear it
+      // The cache stores price values (not formatted), and formatSlTp will convert them to the new display mode
+      // CRITICAL: Do NOT clear localSlTpCache - it contains the actual price values that need to persist
+      setSlTpDisplayMode(e.detail)
+      // The cache already has price values, so formatSlTp will just format them differently
+      // No need to force refresh - the component will re-render with new display mode
+    }
+    window.addEventListener('slTpDisplayModeChanged', handleDisplayModeChange)
+    return () => window.removeEventListener('slTpDisplayModeChanged', handleDisplayModeChange)
+  }, [])
+  
+  // Track which S/L and T/P fields are being edited
+  const [editingSlTp, setEditingSlTp] = useState({}) // { ticket: { field: 'sl' | 'tp', value: string } }
+  const [isTradingLive, setIsTradingLive] = useState(true) // Track if trading is live
+  const [tradesCloseWithTp, setTradesCloseWithTp] = useState(new Set()) // Track trades scheduled to close with TP (ticket IDs)
+  // Cache of TP/SL values we've set locally (to keep them visible until refresh updates the trade object)
+  // Use global window object to share cache between Home.jsx and Messages.jsx
+  const [localSlTpCache, setLocalSlTpCache] = useState(() => {
+    // Initialize from global cache if it exists, otherwise start empty
+    return window.__localSlTpCache || {}
+  })
+  
+  // Sync local state with global cache
+  useEffect(() => {
+    window.__localSlTpCache = localSlTpCache
+  }, [localSlTpCache])
+  
+  // Listen for cache updates from Messages.jsx
+  useEffect(() => {
+    const handleCacheUpdate = () => {
+      if (window.__localSlTpCache) {
+        setLocalSlTpCache({ ...window.__localSlTpCache })
+      }
+    }
+    window.addEventListener('slTpCacheUpdated', handleCacheUpdate)
+    return () => window.removeEventListener('slTpCacheUpdated', handleCacheUpdate)
+  }, [])
+  
+  // Helper function to calculate price equivalent of $5
+  const getPriceEquivalent = (trade, amount = 5) => {
+    const volume = trade.volume || 0.01
+    const contractSize = 100 // Standard contract size multiplier
+    // priceDiff * volume * contractSize = amount
+    // priceDiff = amount / (volume * contractSize)
+    return amount / (volume * contractSize)
+  }
+  
+  // Helper function to get TP/SL value (check local cache first, then trade object)
+  const getSlTpValue = (trade, field) => {
+    const ticket = trade.ticket
+    // CRITICAL: Always check local cache FIRST - cached values take absolute precedence
+    // The cache stores price values that persist across display mode changes
+    // Use !== undefined check to allow 0 as a valid value
+    if (localSlTpCache[ticket] && localSlTpCache[ticket][field] !== undefined && localSlTpCache[ticket][field] !== null) {
+      return localSlTpCache[ticket][field]
+    }
+    // Fall back to trade object (but only if it's not undefined/null, to preserve cache)
+    if (trade[field] !== undefined && trade[field] !== null) {
+      return trade[field]
+    }
+    // If trade doesn't have value and cache doesn't have value, return undefined
+    return undefined
+  }
+  
+  // Check if trading is live
+  useEffect(() => {
+    if (!accountId) return
+    
+    const checkTradingLive = async () => {
+      try {
+        if (api.isAuthenticated && api.isAuthenticated()) {
+          const result = await api.isTradingLive(accountId)
+          setIsTradingLive(result.is_live || false)
+        }
+      } catch (error) {
+        setIsTradingLive(true) // Default to live if error
+      }
+    }
+    
+    checkTradingLive()
+    const interval = setInterval(checkTradingLive, 5000) // Check every 5 seconds
+    return () => clearInterval(interval)
+  }, [accountId])
+  
+  // Helper function to calculate S/L or T/P in currency or price format
+  const formatSlTp = (trade, field, displayMode) => {
+    const value = getSlTpValue(trade, field)
+    // Only return null if value is truly undefined/null, not if it's 0 (0 is a valid price)
+    if (value === undefined || value === null) return null
+    
+    if (displayMode === 'currency') {
+      // Calculate currency difference
+      const priceDiff = trade.direction === 'BUY' 
+        ? (value - trade.price_open) 
+        : (trade.price_open - value)
+      const currencyValue = priceDiff * (trade.volume || 0.01) * 100 // Assuming 100 is the contract size multiplier
+      return currencyValue >= 0 ? `+${currencyValue.toFixed(2)}` : currencyValue.toFixed(2)
+    } else {
+      // Show as price
+      return value.toFixed(2)
+    }
+  }
+  
+  // Helper function to handle S/L or T/P edit
+  const handleSlTpEdit = async (trade, field, newValue, isTradingLive, skipDuplicateCheck = false) => {
+    const ticket = trade.ticket
+    const currentValue = getSlTpValue(trade, field) // Use cached value if available
+    
+    console.log(`handleSlTpEdit called: field=${field}, newValue=${newValue}, currentValue=${currentValue}, trade.price_open=${trade.price_open}`)
+    
+    // Parse the new value
+    let newPrice = null
+    if (newValue && newValue.trim() !== '') {
+      const trimmedValue = newValue.trim()
+      
+      // Check if value starts with + or - (relative to entry price)
+      if (trimmedValue.startsWith('+') || trimmedValue.startsWith('-')) {
+        // Relative price difference
+        const priceDiff = parseFloat(trimmedValue)
+        if (!isNaN(priceDiff)) {
+          newPrice = trade.price_open + priceDiff
+          console.log(`Parsed relative value: priceDiff=${priceDiff}, newPrice=${newPrice}`)
+        }
+      } else {
+        // Absolute price level
+        const absolutePrice = parseFloat(trimmedValue)
+        if (!isNaN(absolutePrice)) {
+          newPrice = absolutePrice
+          console.log(`Parsed absolute value: newPrice=${newPrice}`)
+        }
+      }
+    }
+    
+    // If no valid price was parsed, exit
+    if (newPrice === null) {
+      console.log('No valid price parsed, exiting')
+      setEditingSlTp(prev => {
+        const newState = { ...prev }
+        delete newState[ticket]
+        return newState
+      })
+      return
+    }
+    
+    // If value didn't change, just exit edit mode
+    if (newPrice === currentValue) {
+      setEditingSlTp(prev => {
+        const newState = { ...prev }
+        delete newState[ticket]
+        return newState
+      })
+      return
+    }
+    
+    try {
+      // Always use modifyPosition - it works whether trading is live or not
+      // The backend will handle scheduling if needed
+      const sl = field === 'sl' ? newPrice : (getSlTpValue(trade, 'sl') || null)
+      const tp = field === 'tp' ? newPrice : (getSlTpValue(trade, 'tp') || null)
+      await api.modifyPosition(accountId, ticket, sl, tp)
+      
+      // Update local cache immediately so the value stays visible
+      setLocalSlTpCache(prev => {
+        const updated = {
+          ...prev,
+          [ticket]: {
+            ...prev[ticket],
+            [field]: newPrice
+          }
+        }
+        // Update global cache and notify other components
+        window.__localSlTpCache = updated
+        window.dispatchEvent(new CustomEvent('slTpCacheUpdated'))
+        return updated
+      })
+      
+      if (window.addUserMessage) {
+        const statusMsg = !isTradingLive ? ' (scheduled for when trading resumes)' : ''
+        await window.addUserMessage(`${field.toUpperCase()} updated for trade #${ticket}${statusMsg}.`, 'success')
+      }
+      
+      // Delay refresh slightly to allow backend to process, then refresh
+      // This ensures the cache value persists even if refresh returns stale data
+      setTimeout(() => {
+        if (onRefresh) onRefresh()
+      }, 500)
+      
+      // Exit edit mode
+      setEditingSlTp(prev => {
+        const newState = { ...prev }
+        delete newState[ticket]
+        return newState
+      })
+    } catch (error) {
+      console.error(`Error modifying ${field}:`, error)
+      
+      // Check if error is due to market being closed
+      let errorMessage = error.message || ''
+      let errorDetail = ''
+      
+      // Try to parse JSON error response - handle both string and object formats
+      try {
+        // First, try to parse the entire message as JSON
+        if (errorMessage && (errorMessage.startsWith('{') || errorMessage.includes('{'))) {
+          const jsonMatch = errorMessage.match(/\{.*\}/)
+          if (jsonMatch) {
+            try {
+              const errorObj = JSON.parse(jsonMatch[0])
+              errorDetail = errorObj.detail || errorMessage
+              errorMessage = errorDetail
+            } catch (parseError) {
+              console.log('Failed to parse JSON from error message:', parseError)
+            }
+          }
+        }
+        // Also check if error object itself has detail
+        if (error.detail) {
+          errorDetail = error.detail
+          errorMessage = errorDetail
+        }
+      } catch (e) {
+        // Not JSON, use message as is
+        console.log('Error parsing JSON:', e)
+      }
+      
+      // Check for market closed indicators (case-insensitive)
+      // Check both the original error message and the parsed detail
+      const errorText = (errorDetail || errorMessage || String(error) || '').toLowerCase()
+      const originalMessage = String(errorMessage || error || '')
+      const fullErrorString = String(error)
+      
+      // Check multiple sources for market closed indicators
+      const isMarketClosed = errorText.includes('market closed') || 
+                            errorText.includes('10018') ||
+                            originalMessage.includes('Market closed') ||
+                            originalMessage.includes('10018') ||
+                            originalMessage.includes('market closed') ||
+                            fullErrorString.toLowerCase().includes('market closed') ||
+                            fullErrorString.includes('10018')
+      
+      console.log(`[DEBUG] Market closed check: isMarketClosed=${isMarketClosed}, isTradingLive=${isTradingLive}`)
+      console.log(`[DEBUG]   errorMessage="${errorMessage}"`)
+      console.log(`[DEBUG]   errorDetail="${errorDetail}"`)
+      console.log(`[DEBUG]   errorText="${errorText}"`)
+      console.log(`[DEBUG]   fullErrorString="${fullErrorString}"`)
+      
+      // If market is closed, schedule the modification (regardless of isTradingLive)
+      // The market being closed means we can't modify immediately, so always schedule
+      if (isMarketClosed) {
+        console.log(`[DEBUG] Market is closed, scheduling ${field} modification for trade #${ticket}`)
+        try {
+          const sl = field === 'sl' ? newPrice : (getSlTpValue(trade, 'sl') || null)
+          const tp = field === 'tp' ? newPrice : (getSlTpValue(trade, 'tp') || null)
+          
+          // Schedule the modification
+          await api.scheduleAction(accountId, 'modify_sl_tp', {
+            ticket: ticket,
+            sl: sl,
+            tp: tp
+          })
+          
+          // Update local cache immediately so the value stays visible
+          setLocalSlTpCache(prev => {
+            const updated = {
+              ...prev,
+              [ticket]: {
+                ...prev[ticket],
+                [field]: newPrice
+              }
+            }
+            // Update global cache and notify other components
+            window.__localSlTpCache = updated
+            window.dispatchEvent(new CustomEvent('slTpCacheUpdated'))
+            return updated
+          })
+          
+          if (window.addUserMessage) {
+            await window.addUserMessage(`${field.toUpperCase()} scheduled for trade #${ticket} (will be set when market opens).`, 'success')
+          }
+          
+          // Delay refresh slightly to allow backend to process
+          setTimeout(() => {
+            if (onRefresh) onRefresh()
+          }, 500)
+          
+          // Exit edit mode
+          setEditingSlTp(prev => {
+            const newState = { ...prev }
+            delete newState[ticket]
+            return newState
+          })
+          return // Successfully scheduled, exit early
+        } catch (scheduleError) {
+          console.error(`Error scheduling ${field} modification:`, scheduleError)
+          if (window.addUserMessage) {
+            await window.addUserMessage(`Error scheduling ${field.toUpperCase()} for trade #${ticket}: ${scheduleError.message || 'Unknown error'}`, 'error')
+          }
+        }
+      }
+      
+      // If we get here, either market is not closed or scheduling failed
+      if (window.addUserMessage) {
+        await window.addUserMessage(`Error updating ${field.toUpperCase()} for trade #${ticket}: ${error.message || 'Unknown error'}`, 'error')
+      }
+      // Exit edit mode even on error
+      setEditingSlTp(prev => {
+        const newState = { ...prev }
+        delete newState[ticket]
+        return newState
+      })
+    }
+  }
   
   // Load trade page settings from database on mount
   useEffect(() => {
@@ -90,13 +412,31 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
   const [volume, setVolume] = useState(0.01)
   const [volumeInput, setVolumeInput] = useState('0.01')
   const [isVolumeEditing, setIsVolumeEditing] = useState(false)
+  const [scheduledCloses, setScheduledCloses] = useState(new Set()) // Track trades scheduled to close on resume
+
+  // Expose volume state globally for Messages component
+  useEffect(() => {
+    window.updateTradePageVolume = (newVolume) => {
+      setVolume(newVolume)
+      setVolumeInput(newVolume.toFixed(2))
+    }
+    window.getTradePageVolume = () => volume
+    window.getTradePageVolumeInput = () => isVolumeEditing ? volumeInput : volume.toFixed(2)
+    window.getTradePageIsVolumeEditing = () => isVolumeEditing
+    return () => {
+      delete window.updateTradePageVolume
+      delete window.getTradePageVolume
+      delete window.getTradePageVolumeInput
+      delete window.getTradePageIsVolumeEditing
+    }
+  }, [volume, volumeInput, isVolumeEditing])
+
   const [useStop, setUseStop] = useState(false)
   const [livePrice, setLivePrice] = useState(currentPrice || 4299.50)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [showIndicatorsModal, setShowIndicatorsModal] = useState(false)
   const [showSymbolSelector, setShowSymbolSelector] = useState(false)
   const [showLockedChartSelector, setShowLockedChartSelector] = useState(false)
-  const [showOpenTrades, setShowOpenTrades] = useState(false)
   const [contextMenu, setContextMenu] = useState({ show: false, x: 0, y: 0 })
   const [fullscreenSymbol, setFullscreenSymbol] = useState(null) // Store symbol when going fullscreen
   const [userQuotes, setUserQuotes] = useState([]) // User's selected quotes
@@ -205,23 +545,23 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
 
   const currentSymbolInfo = symbolInfo[tradePageSymbol] || { name: tradePageSymbol, pair: tradePageSymbol }
 
-  const handleBuy = async () => {
+  const handleBuy = useCallback(async () => {
     try {
       await api.buy(accountId)
       if (onRefresh) onRefresh()
     } catch (error) {
       console.error('Buy error:', error)
     }
-  }
+  }, [accountId, onRefresh])
 
-  const handleSell = async () => {
+  const handleSell = useCallback(async () => {
     try {
       await api.sell(accountId)
       if (onRefresh) onRefresh()
     } catch (error) {
       console.error('Sell error:', error)
     }
-  }
+  }, [accountId, onRefresh])
 
   const handleCloseBuys = async () => {
     try {
@@ -254,6 +594,141 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     setUseStop(!useStop)
     // TODO: Implement use stop functionality
   }
+
+  // Initialize scheduled closes from trades data (if backend provides close_on_resume flag)
+  // Merge with existing state instead of replacing to preserve user actions
+  useEffect(() => {
+    setScheduledCloses(prev => {
+      const newSet = new Set(prev) // Start with existing scheduled closes
+      trades.forEach(trade => {
+        if (trade.close_on_resume || trade.scheduled_close) {
+          newSet.add(trade.ticket) // Add any from backend
+        }
+      })
+      return newSet
+    })
+    
+    // Update local cache with TP/SL values from trades (merge, don't replace, to preserve locally set values)
+    // CRITICAL: Always preserve existing cache values - only update if backend provides a new value
+    // This ensures values persist across display mode changes, page refreshes, and component re-renders
+    // The cache stores price values (not formatted), so formatSlTp will convert them correctly
+    setLocalSlTpCache(prev => {
+      let hasChanges = false
+      const updated = { ...prev } // Start with ALL existing cached values (preserve everything)
+      
+      trades.forEach(trade => {
+        const ticket = trade.ticket
+        const prevTicket = prev[ticket] || {}
+        
+        // Initialize ticket entry if it doesn't exist
+        if (!updated[ticket]) {
+          updated[ticket] = {}
+        }
+        
+        // Only update TP if trade has a TP value (including 0) AND it's different from cached value
+        // If trade.tp is undefined/null, explicitly preserve the cached value
+        if (trade.tp !== undefined && trade.tp !== null) {
+          // Backend provided a value - update cache only if different
+          if (prevTicket.tp !== trade.tp) {
+            hasChanges = true
+            updated[ticket].tp = trade.tp
+          }
+        } else {
+          // Backend didn't provide a value - explicitly preserve cached value
+          if (prevTicket.tp !== undefined && prevTicket.tp !== null) {
+            updated[ticket].tp = prevTicket.tp
+          }
+        }
+        // Only update SL if trade has an SL value (including 0) - don't overwrite cache with undefined
+        // If trade.sl is undefined/null, keep the cached value if it exists
+        if (trade.sl !== undefined && trade.sl !== null) {
+          if (prevTicket.sl !== trade.sl) {
+            hasChanges = true
+            updated[ticket] = {
+              ...updated[ticket],
+              sl: trade.sl
+            }
+          }
+        } else if (prevTicket.sl !== undefined && prevTicket.sl !== null) {
+          // Keep existing cached SL value if trade doesn't have one yet
+          if (!updated[ticket]) {
+            updated[ticket] = {}
+          }
+          if (updated[ticket].sl !== prevTicket.sl) {
+            hasChanges = true
+            updated[ticket] = {
+              ...updated[ticket],
+              sl: prevTicket.sl
+            }
+          }
+        }
+      })
+      
+      // Only return new object if there were actual changes to prevent unnecessary re-renders
+      return hasChanges ? updated : prev
+    })
+  }, [trades])
+
+  // Synchronize state with Messages.jsx via window events
+  useEffect(() => {
+    const handleScheduledClosesChange = (e) => {
+      const newSet = new Set(e.detail || [])
+      // Only update if different to prevent loops
+      setScheduledCloses(prev => {
+        if (prev.size !== newSet.size || Array.from(prev).some(t => !newSet.has(t))) {
+          return newSet
+        }
+        return prev
+      })
+    }
+    
+    const handleTradesCloseWithTpChange = (e) => {
+      const newSet = new Set(e.detail || [])
+      // Only update if different to prevent loops
+      setTradesCloseWithTp(prev => {
+        if (prev.size !== newSet.size || Array.from(prev).some(t => !newSet.has(t))) {
+          return newSet
+        }
+        return prev
+      })
+    }
+    
+    const handleEditingSlTpChange = (e) => {
+      const newState = e.detail || {}
+      // Only update if different to prevent loops
+      setEditingSlTp(prev => {
+        const prevKeys = Object.keys(prev).sort().join(',')
+        const newKeys = Object.keys(newState).sort().join(',')
+        if (prevKeys !== newKeys || JSON.stringify(prev) !== JSON.stringify(newState)) {
+          return newState
+        }
+        return prev
+      })
+    }
+    
+    window.addEventListener('scheduledClosesChanged', handleScheduledClosesChange)
+    window.addEventListener('tradesCloseWithTpChanged', handleTradesCloseWithTpChange)
+    window.addEventListener('editingSlTpChanged', handleEditingSlTpChange)
+    
+    return () => {
+      window.removeEventListener('scheduledClosesChanged', handleScheduledClosesChange)
+      window.removeEventListener('tradesCloseWithTpChanged', handleTradesCloseWithTpChange)
+      window.removeEventListener('editingSlTpChanged', handleEditingSlTpChange)
+    }
+  }, [])
+
+  // Dispatch state changes to Messages.jsx
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('scheduledClosesChanged', { detail: Array.from(scheduledCloses) }))
+  }, [scheduledCloses])
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('tradesCloseWithTpChanged', { detail: Array.from(tradesCloseWithTp) }))
+  }, [tradesCloseWithTp])
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('editingSlTpChanged', { detail: editingSlTp }))
+  }, [editingSlTp])
 
   // Separate buys and sells, sort by open time (most recent first)
   const buyTrades = trades.filter(t => t.direction === 'BUY')
@@ -326,6 +801,24 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     }
   }
 
+  // Expose volume handlers globally for Messages component (after handlers are defined)
+  useEffect(() => {
+    window.handleTradePageVolumeUp = handleVolumeUp
+    window.handleTradePageVolumeDown = handleVolumeDown
+    window.handleTradePageVolumeChange = handleVolumeChange
+    window.handleTradePageVolumeFocus = handleVolumeFocus
+    window.handleTradePageVolumeBlur = handleVolumeBlur
+    window.handleTradePageVolumeKeyDown = handleVolumeKeyDown
+    return () => {
+      delete window.handleTradePageVolumeUp
+      delete window.handleTradePageVolumeDown
+      delete window.handleTradePageVolumeChange
+      delete window.handleTradePageVolumeFocus
+      delete window.handleTradePageVolumeBlur
+      delete window.handleTradePageVolumeKeyDown
+    }
+  }, [handleVolumeUp, handleVolumeDown, handleVolumeChange, handleVolumeFocus, handleVolumeBlur, handleVolumeKeyDown])
+
   const quickVolumeOptions = [0.01, 0.02, 0.05, 0.1, 0.2]
   
   const handleQuickVolume = (increment) => {
@@ -335,69 +828,6 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     setIsVolumeEditing(false)
   }
 
-  // New hedge/recovery handlers
-  const [silentMode, setSilentMode] = useState(false)
-  const [oppMode, setOppMode] = useState(false)
-
-  const handleHedge = async () => {
-    try {
-      // TODO: Implement hedge functionality
-      console.log('Hedge clicked')
-    } catch (error) {
-      console.error('Hedge error:', error)
-    }
-  }
-
-  const handleHedgedPause = async () => {
-    try {
-      await api.hedgePause({ account_id: accountId })
-      if (onRefresh) onRefresh()
-    } catch (error) {
-      console.error('Hedged pause error:', error)
-    }
-  }
-
-  const handleQuickRecovery = async () => {
-    try {
-      await api.quickRecovery(accountId)
-      if (onRefresh) onRefresh()
-    } catch (error) {
-      console.error('Quick recovery error:', error)
-    }
-  }
-
-  const handleUltimateHedge = async () => {
-    try {
-      // TODO: Implement ultimate hedge functionality
-      console.log('Ultimate Hedge clicked')
-    } catch (error) {
-      console.error('Ultimate hedge error:', error)
-    }
-  }
-
-  const handleAutoHedge = async () => {
-    try {
-      // TODO: Implement auto hedge functionality
-      console.log('Auto Hedge clicked')
-    } catch (error) {
-      console.error('Auto hedge error:', error)
-    }
-  }
-
-  const handleSilentToggle = async () => {
-    try {
-      await api.silentToggle(accountId)
-      setSilentMode(!silentMode)
-      if (onRefresh) onRefresh()
-    } catch (error) {
-      console.error('Silent toggle error:', error)
-    }
-  }
-
-  const handleOppToggle = () => {
-    setOppMode(!oppMode)
-    // TODO: Implement opp mode functionality
-  }
 
   const handlePauseToggle = async () => {
     if (isPaused) {
@@ -423,6 +853,18 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
   const buyPrice = buyTrades.length > 0 
     ? (buyTrades[0].price_current || buyTrades[0].price_open)?.toFixed(2) 
     : livePrice?.toFixed(2) || '0.00'
+
+  // Expose trade handlers and prices separately to avoid dependency issues
+  useEffect(() => {
+    window.handleTradePageBuy = handleBuy
+    window.handleTradePageSell = handleSell
+    window.getTradePagePrices = () => ({ sellPrice, buyPrice })
+    return () => {
+      delete window.handleTradePageBuy
+      delete window.handleTradePageSell
+      delete window.getTradePagePrices
+    }
+  }, [sellPrice, buyPrice, handleBuy, handleSell])
 
   // Handle right-click on chart
   const handleChartContextMenu = (e) => {
@@ -680,10 +1122,13 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
         
         <button 
           className="btn btn-primary"
-          onClick={() => setShowOpenTrades(!showOpenTrades)}
+          onClick={() => {
+            // Open Messages popup with trades tab, flag that it's from trade page
+            window.dispatchEvent(new CustomEvent('openMessages', { detail: { tab: 'trades', fromTradePage: true } }))
+          }}
           style={{ marginLeft: 'auto' }}
         >
-          {showOpenTrades ? 'Close Trades' : 'Open Trades'}
+          Open Trades
         </button>
       </div>
 
@@ -755,6 +1200,316 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                     <span className="trade-type">BUY</span>
                     <span className="trade-value">{trade.price_current?.toFixed(2) || trade.price_open?.toFixed(2) || '--'}</span>
                   </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '2px', position: 'relative', zIndex: 10010 }}>
+                      <span style={{ color: '#6b7280' }}>TP:</span>
+                      {editingSlTp[trade.ticket]?.field === 'tp' ? (
+                        <input
+                          type="text"
+                          className="trade-sl-tp-input"
+                          value={editingSlTp[trade.ticket].value}
+                          onChange={(e) => {
+                            e.stopPropagation()
+                            setEditingSlTp(prev => ({
+                              ...prev,
+                              [trade.ticket]: { field: 'tp', value: e.target.value }
+                            }))
+                          }}
+                          onBlur={(e) => {
+                            e.stopPropagation()
+                            // Add a delay to prevent immediate blur when input is first created
+                            // This is especially important when popup is open
+                            const inputElement = e.target
+                            setTimeout(() => {
+                              // Check if input still exists and is not focused
+                              // Also check if we're clicking on another input/button (which is valid)
+                              const activeElement = document.activeElement
+                              const isClickingOnInteractive = activeElement && (
+                                activeElement.tagName === 'INPUT' || 
+                                activeElement.tagName === 'BUTTON' ||
+                                activeElement.closest('input') ||
+                                activeElement.closest('button')
+                              )
+                              
+                              if (!inputElement || (document.activeElement !== inputElement && !isClickingOnInteractive)) {
+                                const value = inputElement.value.trim()
+                                if (value === '') {
+                                  // If empty, exit edit mode without changing
+                                  setEditingSlTp(prev => {
+                                    const newState = { ...prev }
+                                    delete newState[trade.ticket]
+                                    return newState
+                                  })
+                                } else {
+                                  handleSlTpEdit(trade, 'tp', value, isTradingLive)
+                                }
+                              }
+                            }, 150)
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            e.preventDefault()
+                          }}
+                          onMouseDown={(e) => {
+                            e.stopPropagation()
+                            e.preventDefault()
+                          }}
+                          onFocus={(e) => {
+                            e.stopPropagation()
+                          }}
+                          onKeyDown={(e) => {
+                            e.stopPropagation()
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              e.target.blur() // Trigger blur which will validate and save
+                            } else if (e.key === 'Escape') {
+                              setEditingSlTp(prev => {
+                                const newState = { ...prev }
+                                delete newState[trade.ticket]
+                                return newState
+                              })
+                              e.target.blur()
+                            }
+                          }}
+                          autoFocus
+                          style={{ width: '60px', padding: '2px 4px', fontSize: '10px', position: 'relative', zIndex: 10010 }}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          style={{ 
+                            color: getSlTpValue(trade, 'tp') ? '#3b82f6' : '#9ca3af', 
+                            cursor: 'pointer', 
+                            minWidth: '60px', 
+                            textAlign: 'left',
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            font: 'inherit',
+                            position: 'relative',
+                            zIndex: 10010,
+                            pointerEvents: 'auto'
+                          }}
+                          onMouseDown={(e) => {
+                            // Only prevent right-click from triggering onClick, but allow onContextMenu
+                            if (e.button === 2 || e.which === 3) {
+                              // Don't prevent default - we want the context menu to fire
+                              e.stopPropagation()
+                            }
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            // Only handle left-click
+                            if (e.button === 2 || e.which === 3) return
+                            setEditingSlTp(prev => ({
+                              ...prev,
+                              [trade.ticket]: { field: 'tp', value: '' }
+                            }))
+                          }}
+                          onContextMenu={async (e) => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            // Increment TP by $5 (or price equivalent)
+                            const priceIncrement = getPriceEquivalent(trade, 5)
+                            // If TP is not set, start at entry price + $5, otherwise add $5 to current
+                            const currentTp = getSlTpValue(trade, 'tp')
+                            let newTp
+                            if (currentTp) {
+                              // TP is already set, add $5 to it
+                              if (trade.direction === 'BUY') {
+                                newTp = currentTp + priceIncrement
+                              } else {
+                                newTp = currentTp - priceIncrement // For SELL, TP is lower price
+                              }
+                            } else {
+                              // TP is not set, start at entry price + $5
+                              if (trade.direction === 'BUY') {
+                                newTp = trade.price_open + priceIncrement
+                              } else {
+                                newTp = trade.price_open - priceIncrement // For SELL, TP is lower price
+                              }
+                            }
+                            const newTpValue = parseFloat(newTp.toFixed(2))
+                            
+                            // Update cache immediately so value is visible right away
+                            setLocalSlTpCache(prev => ({
+                              ...prev,
+                              [trade.ticket]: {
+                                ...prev[trade.ticket],
+                                tp: newTpValue
+                              }
+                            }))
+                            
+                            // Skip duplicate check for right-clicks so user can keep clicking
+                            await handleSlTpEdit(trade, 'tp', newTp.toFixed(2), isTradingLive, true)
+                            return false
+                          }}
+                        >
+                          {getSlTpValue(trade, 'tp') ? formatSlTp(trade, 'tp', slTpDisplayMode) : 'Set TP'}
+                        </button>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '2px', position: 'relative', zIndex: 10010 }}>
+                      <span style={{ color: '#6b7280' }}>SL:</span>
+                      {editingSlTp[trade.ticket]?.field === 'sl' ? (
+                        <input
+                          type="text"
+                          className="trade-sl-tp-input"
+                          value={editingSlTp[trade.ticket].value}
+                          onChange={(e) => {
+                            e.stopPropagation()
+                            setEditingSlTp(prev => ({
+                              ...prev,
+                              [trade.ticket]: { field: 'sl', value: e.target.value }
+                            }))
+                          }}
+                          onBlur={(e) => {
+                            e.stopPropagation()
+                            // Add a delay to prevent immediate blur when input is first created
+                            // This is especially important when popup is open
+                            const inputElement = e.target
+                            setTimeout(() => {
+                              // Check if input still exists and is not focused
+                              // Also check if we're clicking on another input/button (which is valid)
+                              const activeElement = document.activeElement
+                              const isClickingOnInteractive = activeElement && (
+                                activeElement.tagName === 'INPUT' || 
+                                activeElement.tagName === 'BUTTON' ||
+                                activeElement.closest('input') ||
+                                activeElement.closest('button')
+                              )
+                              
+                              if (!inputElement || (document.activeElement !== inputElement && !isClickingOnInteractive)) {
+                                const value = inputElement.value.trim()
+                                if (value === '') {
+                                  // If empty, exit edit mode without changing
+                                  setEditingSlTp(prev => {
+                                    const newState = { ...prev }
+                                    delete newState[trade.ticket]
+                                    return newState
+                                  })
+                                } else {
+                                  handleSlTpEdit(trade, 'sl', value, isTradingLive)
+                                }
+                              }
+                            }, 150)
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            e.preventDefault()
+                          }}
+                          onMouseDown={(e) => {
+                            e.stopPropagation()
+                            e.preventDefault()
+                          }}
+                          onFocus={(e) => {
+                            e.stopPropagation()
+                          }}
+                          onKeyDown={(e) => {
+                            e.stopPropagation()
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              e.target.blur() // Trigger blur which will validate and save
+                            } else if (e.key === 'Escape') {
+                              setEditingSlTp(prev => {
+                                const newState = { ...prev }
+                                delete newState[trade.ticket]
+                                return newState
+                              })
+                              e.target.blur()
+                            }
+                          }}
+                          autoFocus
+                          ref={(input) => {
+                            // Ensure input gets focus even when popup is open
+                            if (input) {
+                              // Use requestAnimationFrame to ensure DOM is ready
+                              requestAnimationFrame(() => {
+                                setTimeout(() => {
+                                  input.focus()
+                                  input.select()
+                                }, 50)
+                              })
+                            }
+                          }}
+                          style={{ width: '60px', padding: '2px 4px', fontSize: '10px', position: 'relative', zIndex: 10010 }}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          style={{ 
+                            color: getSlTpValue(trade, 'sl') ? '#ef4444' : '#9ca3af', 
+                            cursor: 'pointer', 
+                            minWidth: '60px', 
+                            textAlign: 'left',
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            font: 'inherit',
+                            position: 'relative',
+                            zIndex: 10010,
+                            pointerEvents: 'auto'
+                          }}
+                          onMouseDown={(e) => {
+                            // Only prevent right-click from triggering onClick, but allow onContextMenu
+                            if (e.button === 2 || e.which === 3) {
+                              // Don't prevent default - we want the context menu to fire
+                              e.stopPropagation()
+                            }
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            // Only handle left-click
+                            if (e.button === 2 || e.which === 3) return
+                            setEditingSlTp(prev => ({
+                              ...prev,
+                              [trade.ticket]: { field: 'sl', value: '' }
+                            }))
+                          }}
+                          onContextMenu={async (e) => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            // Decrement SL by $5 (or price equivalent) - make it more negative
+                            const priceDecrement = getPriceEquivalent(trade, 5)
+                            // If SL is not set, start at entry price - $5, otherwise subtract $5 from current
+                            const currentSl = getSlTpValue(trade, 'sl')
+                            let newSl
+                            if (currentSl) {
+                              // SL is already set, subtract $5 from it
+                              if (trade.direction === 'BUY') {
+                                newSl = currentSl - priceDecrement // For BUY, SL is lower price
+                              } else {
+                                newSl = currentSl + priceDecrement // For SELL, SL is higher price
+                              }
+                            } else {
+                              // SL is not set, start at entry price - $5
+                              if (trade.direction === 'BUY') {
+                                newSl = trade.price_open - priceDecrement // For BUY, SL is lower price
+                              } else {
+                                newSl = trade.price_open + priceDecrement // For SELL, SL is higher price
+                              }
+                            }
+                            const newSlValue = parseFloat(newSl.toFixed(2))
+                            
+                            // Update cache immediately so value is visible right away
+                            setLocalSlTpCache(prev => ({
+                              ...prev,
+                              [trade.ticket]: {
+                                ...prev[trade.ticket],
+                                sl: newSlValue
+                              }
+                            }))
+                            
+                            // Skip duplicate check for right-clicks so user can keep clicking
+                            await handleSlTpEdit(trade, 'sl', newSl.toFixed(2), isTradingLive, true)
+                            return false
+                          }}
+                        >
+                          {getSlTpValue(trade, 'sl') ? formatSlTp(trade, 'sl', slTpDisplayMode) : 'Set SL'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <span className={`trade-profit ${(trade.profit || 0) >= 0 ? 'positive' : 'negative'}`}>
                     {(trade.profit || 0).toFixed(2)}
                   </span>
@@ -765,39 +1520,158 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                       e.preventDefault()
                       
                       const ticket = trade.ticket
+                      const isScheduled = scheduledCloses.has(ticket)
+                      const isCloseWithTp = tradesCloseWithTp.has(ticket)
                       
-                      // Optimistically remove from UI immediately for instant feedback
-                      // The WebSocket or refresh will update with accurate data
-                      
-                      try {
-                        // Call API to close position - this should be instant
-                        await api.closePosition(accountId, ticket)
-                        
-                        // Immediately refresh trades (force refresh, don't skip even if WS connected)
-                        if (onRefresh) {
-                          onRefresh()
+                      // If this is a close-with-TP trade, cancel it first
+                      if (isCloseWithTp) {
+                        setTradesCloseWithTp(prev => {
+                          const newSet = new Set(prev)
+                          newSet.delete(ticket)
+                          return newSet
+                        })
+                        if (isScheduled) {
+                          await api.cancelScheduleCloseOnResume(accountId, ticket)
+                          setScheduledCloses(prev => {
+                            const newSet = new Set(prev)
+                            newSet.delete(ticket)
+                            return newSet
+                          })
                         }
-                        
-                        // Trigger immediate refresh of closed trades section with full trade data
-                        console.log(`Dispatching tradeClosed event for ticket ${ticket}, accountId ${accountId}`)
-                        window.dispatchEvent(new CustomEvent('tradeClosed', { 
-                          detail: { 
-                            ticket, 
-                            accountId,
-                            trade: trade // Pass full trade object for immediate display
-                          } 
-                        }))
-                      } catch (error) {
-                        console.error('Error closing trade:', error)
-                        // Refresh anyway to get accurate state
-                        if (onRefresh) {
-                          onRefresh()
+                        if (window.addUserMessage) {
+                          await window.addUserMessage(`Cancelled close with TP for trade #${ticket}.`, 'note')
+                        }
+                        if (onRefresh) onRefresh()
+                        return
+                      }
+                      
+                      // If trading is not live, toggle scheduled close
+                      if (!isTradingLive) {
+                        try {
+                          if (isScheduled) {
+                            await api.cancelScheduleCloseOnResume(accountId, ticket)
+                            setScheduledCloses(prev => {
+                              const newSet = new Set(prev)
+                              newSet.delete(ticket)
+                              return newSet
+                            })
+                            if (window.addUserMessage) {
+                              await window.addUserMessage(`Cancelled scheduled close for trade #${ticket}. Trade will remain open when trading resumes.`, 'note')
+                            }
+                          } else {
+                            await api.scheduleCloseOnResume(accountId, ticket)
+                            setScheduledCloses(prev => new Set(prev).add(ticket))
+                            if (window.addUserMessage) {
+                              await window.addUserMessage(`Trade #${ticket} scheduled to close when trading resumes (after broker stop/weekend).`, 'success')
+                            }
+                          }
+                          setTimeout(() => {
+                            if (onRefresh) onRefresh()
+                          }, 500)
+                        } catch (error) {
+                          console.error('Error scheduling close on resume:', error)
+                          if (window.addUserMessage) {
+                            window.addUserMessage(`Error: Failed to ${isScheduled ? 'cancel' : 'schedule'} close on resume for trade #${ticket}. ${error.message || 'Unknown error'}`)
+                          }
+                        }
+                      } else {
+                        // Trading is live, close immediately
+                        try {
+                          await api.closePosition(accountId, ticket)
+                          setScheduledCloses(prev => {
+                            const newSet = new Set(prev)
+                            newSet.delete(ticket)
+                            return newSet
+                          })
+                          setTradesCloseWithTp(prev => {
+                            const newSet = new Set(prev)
+                            newSet.delete(ticket)
+                            return newSet
+                          })
+                          if (onRefresh) onRefresh()
+                          console.log(`Dispatching tradeClosed event for ticket ${ticket}, accountId ${accountId}`)
+                          window.dispatchEvent(new CustomEvent('tradeClosed', { 
+                            detail: { ticket, accountId, trade }
+                          }))
+                        } catch (error) {
+                          console.error('Error closing trade:', error)
+                          if (onRefresh) onRefresh()
                         }
                       }
                     }}
-                    title="Close Position"
+                    onContextMenu={async (e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      
+                      const ticket = trade.ticket
+                      const isCloseWithTp = tradesCloseWithTp.has(ticket)
+                      
+                      if (isCloseWithTp) {
+                        // Cancel close with TP
+                        setTradesCloseWithTp(prev => {
+                          const newSet = new Set(prev)
+                          newSet.delete(ticket)
+                          return newSet
+                        })
+                        if (scheduledCloses.has(ticket)) {
+                          await api.cancelScheduleCloseOnResume(accountId, ticket)
+                          setScheduledCloses(prev => {
+                            const newSet = new Set(prev)
+                            newSet.delete(ticket)
+                            return newSet
+                          })
+                        }
+                        if (window.addUserMessage) {
+                          await window.addUserMessage(`Cancelled close with TP for trade #${ticket}.`, 'note')
+                        }
+                      } else {
+                        // Set TP to +$5 increment and schedule close with TP
+                        try {
+                          // First increment the TP by $5
+                          const priceIncrement = getPriceEquivalent(trade, 5)
+                          const currentTp = trade.tp || trade.price_open
+                          let newTp
+                          if (trade.direction === 'BUY') {
+                            newTp = currentTp + priceIncrement
+                          } else {
+                            newTp = currentTp - priceIncrement
+                          }
+                          await handleSlTpEdit(trade, 'tp', newTp.toFixed(2), isTradingLive)
+                          
+                          // Then schedule close (if not live) or the TP will handle the close
+                          if (!isTradingLive) {
+                            await api.scheduleCloseOnResume(accountId, ticket)
+                            setScheduledCloses(prev => new Set(prev).add(ticket))
+                          }
+                          
+                          // Mark as close with TP
+                          setTradesCloseWithTp(prev => new Set(prev).add(ticket))
+                          
+                          if (window.addUserMessage) {
+                            await window.addUserMessage(`Trade #${ticket} set to close with TP (+$5)${!isTradingLive ? ' when trading resumes' : ''}.`, 'success')
+                          }
+                        } catch (error) {
+                          console.error('Error setting close with TP:', error)
+                          if (window.addUserMessage) {
+                            window.addUserMessage(`Error: Failed to set close with TP for trade #${ticket}. ${error.message || 'Unknown error'}`)
+                          }
+                        }
+                      }
+                      
+                      if (onRefresh) onRefresh()
+                    }}
+                    title={tradesCloseWithTp.has(trade.ticket) ? "Cancel close with TP (right-click)" : !isTradingLive && scheduledCloses.has(trade.ticket) ? "Cancel scheduled close on resume" : !isTradingLive ? "Schedule close when trading resumes (right-click to close with TP)" : "Close Position (right-click to close with TP)"}
+                    style={{
+                      color: tradesCloseWithTp.has(trade.ticket) ? '#10b981' : (!isTradingLive && scheduledCloses.has(trade.ticket) ? '#10b981' : undefined)
+                    }}
                   >
-                    <i className="fa-solid fa-times"></i>
+                    {tradesCloseWithTp.has(trade.ticket) ? (
+                      <i className="fa-solid fa-plus"></i>
+                    ) : !isTradingLive && scheduledCloses.has(trade.ticket) ? (
+                      <i className="fa-solid fa-minus"></i>
+                    ) : (
+                      <i className="fa-solid fa-times"></i>
+                    )}
                   </button>
                 </div>
               ))}
@@ -813,10 +1687,332 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
           ) : (
             <div className="card-stack sell-trades-stack" style={{ maxHeight: '200px', overflowY: 'auto' }}>
               {sellTrades.map((trade) => (
-                <div key={trade.ticket} className="trade-card">
+                <div 
+                  key={trade.ticket} 
+                  className="trade-card"
+                  onClick={(e) => {
+                    // Prevent clicks on trade card from bubbling to overlay
+                    e.stopPropagation()
+                  }}
+                  onMouseDown={(e) => {
+                    // Prevent mouse down from bubbling to overlay
+                    e.stopPropagation()
+                  }}
+                  style={{ position: 'relative', zIndex: 10010 }}
+                >
                   <div className="trade-left">
                     <span className="trade-type">SELL</span>
                     <span className="trade-value">{trade.price_current?.toFixed(2) || trade.price_open?.toFixed(2) || '--'}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '2px', position: 'relative', zIndex: 10010 }}>
+                      <span style={{ color: '#6b7280' }}>TP:</span>
+                      {editingSlTp[trade.ticket]?.field === 'tp' ? (
+                        <input
+                          type="text"
+                          className="trade-sl-tp-input"
+                          value={editingSlTp[trade.ticket].value}
+                          onChange={(e) => {
+                            e.stopPropagation()
+                            setEditingSlTp(prev => ({
+                              ...prev,
+                              [trade.ticket]: { field: 'tp', value: e.target.value }
+                            }))
+                          }}
+                          onBlur={(e) => {
+                            e.stopPropagation()
+                            // Add a delay to prevent immediate blur when input is first created
+                            // This is especially important when popup is open
+                            const inputElement = e.target
+                            setTimeout(() => {
+                              // Check if input still exists and is not focused
+                              // Also check if we're clicking on another input/button (which is valid)
+                              const activeElement = document.activeElement
+                              const isClickingOnInteractive = activeElement && (
+                                activeElement.tagName === 'INPUT' || 
+                                activeElement.tagName === 'BUTTON' ||
+                                activeElement.closest('input') ||
+                                activeElement.closest('button')
+                              )
+                              
+                              if (!inputElement || (document.activeElement !== inputElement && !isClickingOnInteractive)) {
+                                const value = inputElement.value.trim()
+                                if (value === '') {
+                                  // If empty, exit edit mode without changing
+                                  setEditingSlTp(prev => {
+                                    const newState = { ...prev }
+                                    delete newState[trade.ticket]
+                                    return newState
+                                  })
+                                } else {
+                                  handleSlTpEdit(trade, 'tp', value, isTradingLive)
+                                }
+                              }
+                            }, 150)
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            e.preventDefault()
+                          }}
+                          onMouseDown={(e) => {
+                            e.stopPropagation()
+                            e.preventDefault()
+                          }}
+                          onFocus={(e) => {
+                            e.stopPropagation()
+                          }}
+                          onKeyDown={(e) => {
+                            e.stopPropagation()
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              e.target.blur() // Trigger blur which will validate and save
+                            } else if (e.key === 'Escape') {
+                              setEditingSlTp(prev => {
+                                const newState = { ...prev }
+                                delete newState[trade.ticket]
+                                return newState
+                              })
+                              e.target.blur()
+                            }
+                          }}
+                          autoFocus
+                          style={{ width: '60px', padding: '2px 4px', fontSize: '10px', position: 'relative', zIndex: 10010 }}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          style={{ 
+                            color: getSlTpValue(trade, 'tp') ? '#3b82f6' : '#9ca3af', 
+                            cursor: 'pointer', 
+                            minWidth: '60px', 
+                            textAlign: 'left',
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            font: 'inherit',
+                            position: 'relative',
+                            zIndex: 10010,
+                            pointerEvents: 'auto'
+                          }}
+                          onMouseDown={(e) => {
+                            // Only prevent right-click from triggering onClick, but allow onContextMenu
+                            if (e.button === 2 || e.which === 3) {
+                              // Don't prevent default - we want the context menu to fire
+                              e.stopPropagation()
+                            }
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            // Only handle left-click
+                            if (e.button === 2 || e.which === 3) return
+                            setEditingSlTp(prev => ({
+                              ...prev,
+                              [trade.ticket]: { field: 'tp', value: '' }
+                            }))
+                          }}
+                          onContextMenu={async (e) => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            // Increment TP by $5 (or price equivalent)
+                            const priceIncrement = getPriceEquivalent(trade, 5)
+                            // If TP is not set, start at entry price + $5, otherwise add $5 to current
+                            const currentTp = getSlTpValue(trade, 'tp')
+                            let newTp
+                            if (currentTp) {
+                              // TP is already set, add $5 to it
+                              if (trade.direction === 'BUY') {
+                                newTp = currentTp + priceIncrement
+                              } else {
+                                newTp = currentTp - priceIncrement // For SELL, TP is lower price
+                              }
+                            } else {
+                              // TP is not set, start at entry price + $5
+                              if (trade.direction === 'BUY') {
+                                newTp = trade.price_open + priceIncrement
+                              } else {
+                                newTp = trade.price_open - priceIncrement // For SELL, TP is lower price
+                              }
+                            }
+                            const newTpValue = parseFloat(newTp.toFixed(2))
+                            
+                            // Update cache immediately so value is visible right away
+                            setLocalSlTpCache(prev => ({
+                              ...prev,
+                              [trade.ticket]: {
+                                ...prev[trade.ticket],
+                                tp: newTpValue
+                              }
+                            }))
+                            
+                            // Skip duplicate check for right-clicks so user can keep clicking
+                            await handleSlTpEdit(trade, 'tp', newTp.toFixed(2), isTradingLive, true)
+                            return false
+                          }}
+                        >
+                          {getSlTpValue(trade, 'tp') ? formatSlTp(trade, 'tp', slTpDisplayMode) : 'Set TP'}
+                        </button>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '2px', position: 'relative', zIndex: 10010 }}>
+                      <span style={{ color: '#6b7280' }}>SL:</span>
+                      {editingSlTp[trade.ticket]?.field === 'sl' ? (
+                        <input
+                          type="text"
+                          className="trade-sl-tp-input"
+                          value={editingSlTp[trade.ticket].value}
+                          onChange={(e) => {
+                            e.stopPropagation()
+                            setEditingSlTp(prev => ({
+                              ...prev,
+                              [trade.ticket]: { field: 'sl', value: e.target.value }
+                            }))
+                          }}
+                          onBlur={(e) => {
+                            e.stopPropagation()
+                            // Add a delay to prevent immediate blur when input is first created
+                            // This is especially important when popup is open
+                            const inputElement = e.target
+                            setTimeout(() => {
+                              // Check if input still exists and is not focused
+                              // Also check if we're clicking on another input/button (which is valid)
+                              const activeElement = document.activeElement
+                              const isClickingOnInteractive = activeElement && (
+                                activeElement.tagName === 'INPUT' || 
+                                activeElement.tagName === 'BUTTON' ||
+                                activeElement.closest('input') ||
+                                activeElement.closest('button')
+                              )
+                              
+                              if (!inputElement || (document.activeElement !== inputElement && !isClickingOnInteractive)) {
+                                const value = inputElement.value.trim()
+                                if (value === '') {
+                                  // If empty, exit edit mode without changing
+                                  setEditingSlTp(prev => {
+                                    const newState = { ...prev }
+                                    delete newState[trade.ticket]
+                                    return newState
+                                  })
+                                } else {
+                                  handleSlTpEdit(trade, 'sl', value, isTradingLive)
+                                }
+                              }
+                            }, 150)
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            e.preventDefault()
+                          }}
+                          onMouseDown={(e) => {
+                            e.stopPropagation()
+                            e.preventDefault()
+                          }}
+                          onFocus={(e) => {
+                            e.stopPropagation()
+                          }}
+                          onKeyDown={(e) => {
+                            e.stopPropagation()
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              e.target.blur() // Trigger blur which will validate and save
+                            } else if (e.key === 'Escape') {
+                              setEditingSlTp(prev => {
+                                const newState = { ...prev }
+                                delete newState[trade.ticket]
+                                return newState
+                              })
+                              e.target.blur()
+                            }
+                          }}
+                          autoFocus
+                          ref={(input) => {
+                            // Ensure input gets focus even when popup is open
+                            if (input) {
+                              // Use requestAnimationFrame to ensure DOM is ready
+                              requestAnimationFrame(() => {
+                                setTimeout(() => {
+                                  input.focus()
+                                  input.select()
+                                }, 50)
+                              })
+                            }
+                          }}
+                          style={{ width: '60px', padding: '2px 4px', fontSize: '10px', position: 'relative', zIndex: 10010 }}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          style={{ 
+                            color: getSlTpValue(trade, 'sl') ? '#ef4444' : '#9ca3af', 
+                            cursor: 'pointer', 
+                            minWidth: '60px', 
+                            textAlign: 'left',
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            font: 'inherit',
+                            position: 'relative',
+                            zIndex: 10010,
+                            pointerEvents: 'auto'
+                          }}
+                          onMouseDown={(e) => {
+                            // Only prevent right-click from triggering onClick, but allow onContextMenu
+                            if (e.button === 2 || e.which === 3) {
+                              // Don't prevent default - we want the context menu to fire
+                              e.stopPropagation()
+                            }
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            // Only handle left-click
+                            if (e.button === 2 || e.which === 3) return
+                            setEditingSlTp(prev => ({
+                              ...prev,
+                              [trade.ticket]: { field: 'sl', value: '' }
+                            }))
+                          }}
+                          onContextMenu={async (e) => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            // Decrement SL by $5 (or price equivalent) - make it more negative
+                            const priceDecrement = getPriceEquivalent(trade, 5)
+                            // If SL is not set, start at entry price - $5, otherwise subtract $5 from current
+                            const currentSl = getSlTpValue(trade, 'sl')
+                            let newSl
+                            if (currentSl) {
+                              // SL is already set, subtract $5 from it
+                              if (trade.direction === 'BUY') {
+                                newSl = currentSl - priceDecrement // For BUY, SL is lower price
+                              } else {
+                                newSl = currentSl + priceDecrement // For SELL, SL is higher price
+                              }
+                            } else {
+                              // SL is not set, start at entry price - $5
+                              if (trade.direction === 'BUY') {
+                                newSl = trade.price_open - priceDecrement // For BUY, SL is lower price
+                              } else {
+                                newSl = trade.price_open + priceDecrement // For SELL, SL is higher price
+                              }
+                            }
+                            const newSlValue = parseFloat(newSl.toFixed(2))
+                            
+                            // Update cache immediately so value is visible right away
+                            setLocalSlTpCache(prev => ({
+                              ...prev,
+                              [trade.ticket]: {
+                                ...prev[trade.ticket],
+                                sl: newSlValue
+                              }
+                            }))
+                            
+                            // Skip duplicate check for right-clicks so user can keep clicking
+                            await handleSlTpEdit(trade, 'sl', newSl.toFixed(2), isTradingLive, true)
+                            return false
+                          }}
+                        >
+                          {getSlTpValue(trade, 'sl') ? formatSlTp(trade, 'sl', slTpDisplayMode) : 'Set SL'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <span className={`trade-profit ${(trade.profit || 0) >= 0 ? 'positive' : 'negative'}`}>
                     {(trade.profit || 0).toFixed(2)}
@@ -828,146 +2024,164 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                       e.preventDefault()
                       
                       const ticket = trade.ticket
+                      const isScheduled = scheduledCloses.has(ticket)
+                      const isCloseWithTp = tradesCloseWithTp.has(ticket)
                       
-                      // Optimistically remove from UI immediately for instant feedback
-                      // The WebSocket or refresh will update with accurate data
-                      
-                      try {
-                        // Call API to close position - this should be instant
-                        await api.closePosition(accountId, ticket)
-                        
-                        // Immediately refresh trades (force refresh, don't skip even if WS connected)
-                        if (onRefresh) {
-                          onRefresh()
+                      // If this is a close-with-TP trade, cancel it first
+                      if (isCloseWithTp) {
+                        setTradesCloseWithTp(prev => {
+                          const newSet = new Set(prev)
+                          newSet.delete(ticket)
+                          return newSet
+                        })
+                        if (isScheduled) {
+                          await api.cancelScheduleCloseOnResume(accountId, ticket)
+                          setScheduledCloses(prev => {
+                            const newSet = new Set(prev)
+                            newSet.delete(ticket)
+                            return newSet
+                          })
                         }
-                        
-                        // Trigger immediate refresh of closed trades section with full trade data
-                        console.log(`Dispatching tradeClosed event for ticket ${ticket}, accountId ${accountId}`)
-                        window.dispatchEvent(new CustomEvent('tradeClosed', { 
-                          detail: { 
-                            ticket, 
-                            accountId,
-                            trade: trade // Pass full trade object for immediate display
-                          } 
-                        }))
-                      } catch (error) {
-                        console.error('Error closing trade:', error)
-                        // Refresh anyway to get accurate state
-                        if (onRefresh) {
-                          onRefresh()
+                        if (window.addUserMessage) {
+                          await window.addUserMessage(`Cancelled close with TP for trade #${ticket}.`, 'note')
+                        }
+                        if (onRefresh) onRefresh()
+                        return
+                      }
+                      
+                      // If trading is not live, toggle scheduled close
+                      if (!isTradingLive) {
+                        try {
+                          if (isScheduled) {
+                            await api.cancelScheduleCloseOnResume(accountId, ticket)
+                            setScheduledCloses(prev => {
+                              const newSet = new Set(prev)
+                              newSet.delete(ticket)
+                              return newSet
+                            })
+                            if (window.addUserMessage) {
+                              await window.addUserMessage(`Cancelled scheduled close for trade #${ticket}. Trade will remain open when trading resumes.`, 'note')
+                            }
+                          } else {
+                            await api.scheduleCloseOnResume(accountId, ticket)
+                            setScheduledCloses(prev => new Set(prev).add(ticket))
+                            if (window.addUserMessage) {
+                              await window.addUserMessage(`Trade #${ticket} scheduled to close when trading resumes (after broker stop/weekend).`, 'success')
+                            }
+                          }
+                          setTimeout(() => {
+                            if (onRefresh) onRefresh()
+                          }, 500)
+                        } catch (error) {
+                          console.error('Error scheduling close on resume:', error)
+                          if (window.addUserMessage) {
+                            window.addUserMessage(`Error: Failed to ${isScheduled ? 'cancel' : 'schedule'} close on resume for trade #${ticket}. ${error.message || 'Unknown error'}`)
+                          }
+                        }
+                      } else {
+                        // Trading is live, close immediately
+                        try {
+                          await api.closePosition(accountId, ticket)
+                          setScheduledCloses(prev => {
+                            const newSet = new Set(prev)
+                            newSet.delete(ticket)
+                            return newSet
+                          })
+                          setTradesCloseWithTp(prev => {
+                            const newSet = new Set(prev)
+                            newSet.delete(ticket)
+                            return newSet
+                          })
+                          if (onRefresh) onRefresh()
+                          console.log(`Dispatching tradeClosed event for ticket ${ticket}, accountId ${accountId}`)
+                          window.dispatchEvent(new CustomEvent('tradeClosed', { 
+                            detail: { ticket, accountId, trade }
+                          }))
+                        } catch (error) {
+                          console.error('Error closing trade:', error)
+                          if (onRefresh) onRefresh()
                         }
                       }
                     }}
-                    title="Close Position"
+                    onContextMenu={async (e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      
+                      const ticket = trade.ticket
+                      const isCloseWithTp = tradesCloseWithTp.has(ticket)
+                      
+                      if (isCloseWithTp) {
+                        // Cancel close with TP
+                        setTradesCloseWithTp(prev => {
+                          const newSet = new Set(prev)
+                          newSet.delete(ticket)
+                          return newSet
+                        })
+                        if (scheduledCloses.has(ticket)) {
+                          await api.cancelScheduleCloseOnResume(accountId, ticket)
+                          setScheduledCloses(prev => {
+                            const newSet = new Set(prev)
+                            newSet.delete(ticket)
+                            return newSet
+                          })
+                        }
+                        if (window.addUserMessage) {
+                          await window.addUserMessage(`Cancelled close with TP for trade #${ticket}.`, 'note')
+                        }
+                      } else {
+                        // Set TP to +$5 increment and schedule close with TP
+                        try {
+                          // First increment the TP by $5
+                          const priceIncrement = getPriceEquivalent(trade, 5)
+                          const currentTp = trade.tp || trade.price_open
+                          let newTp
+                          if (trade.direction === 'BUY') {
+                            newTp = currentTp + priceIncrement
+                          } else {
+                            newTp = currentTp - priceIncrement
+                          }
+                          await handleSlTpEdit(trade, 'tp', newTp.toFixed(2), isTradingLive)
+                          
+                          // Then schedule close (if not live) or the TP will handle the close
+                          if (!isTradingLive) {
+                            await api.scheduleCloseOnResume(accountId, ticket)
+                            setScheduledCloses(prev => new Set(prev).add(ticket))
+                          }
+                          
+                          // Mark as close with TP
+                          setTradesCloseWithTp(prev => new Set(prev).add(ticket))
+                          
+                          if (window.addUserMessage) {
+                            await window.addUserMessage(`Trade #${ticket} set to close with TP (+$5)${!isTradingLive ? ' when trading resumes' : ''}.`, 'success')
+                          }
+                        } catch (error) {
+                          console.error('Error setting close with TP:', error)
+                          if (window.addUserMessage) {
+                            window.addUserMessage(`Error: Failed to set close with TP for trade #${ticket}. ${error.message || 'Unknown error'}`)
+                          }
+                        }
+                      }
+                      
+                      if (onRefresh) onRefresh()
+                    }}
+                    title={tradesCloseWithTp.has(trade.ticket) ? "Cancel close with TP (right-click)" : !isTradingLive && scheduledCloses.has(trade.ticket) ? "Cancel scheduled close on resume" : !isTradingLive ? "Schedule close when trading resumes (right-click to close with TP)" : "Close Position (right-click to close with TP)"}
+                    style={{
+                      color: tradesCloseWithTp.has(trade.ticket) ? '#10b981' : (!isTradingLive && scheduledCloses.has(trade.ticket) ? '#10b981' : undefined)
+                    }}
                   >
-                    <i className="fa-solid fa-times"></i>
+                    {tradesCloseWithTp.has(trade.ticket) ? (
+                      <i className="fa-solid fa-plus"></i>
+                    ) : !isTradingLive && scheduledCloses.has(trade.ticket) ? (
+                      <i className="fa-solid fa-minus"></i>
+                    ) : (
+                      <i className="fa-solid fa-times"></i>
+                    )}
                   </button>
                 </div>
               ))}
             </div>
           )}
 
-          {/* Top Action Buttons Row - Hedge/Recovery */}
-          <div className="hedge-actions-grid">
-            <div className="hedge-actions-left">
-              <button className="hedge-btn btn-hedge" onClick={handleHedge}>
-                Hedge
-              </button>
-              <button className="hedge-btn btn-quick-recovery" onClick={handleQuickRecovery}>
-                Quick Recovery
-              </button>
-            </div>
-            <div className="hedge-actions-middle">
-              <button className="hedge-btn btn-hedged-pause" onClick={handleHedgedPause}>
-                Hedged Pause
-              </button>
-              <button className="hedge-btn btn-ultimate-hedge" onClick={handleUltimateHedge}>
-                Ultimate Hedge
-              </button>
-            </div>
-            <div className="hedge-actions-right">
-              <button className="hedge-btn btn-auto-hedge" onClick={handleAutoHedge}>
-                Auto Hedge
-              </button>
-            </div>
-            <div className="hedge-actions-center">
-              <button className="action-btn btn-use-step" onClick={handleUseStop}>
-                Use Step
-              </button>
-            </div>
-          </div>
-
-          {/* Middle Action Buttons Row - Close Buttons (Smaller) */}
-          <div className="close-actions-row">
-            <button className="action-btn btn-close-sells" onClick={handleCloseSells}>
-              Close SELLS
-            </button>
-            <button className="action-btn btn-close-all" onClick={handleCloseAll}>
-              Close ALL
-            </button>
-            <button className="action-btn btn-close-buys" onClick={handleCloseBuys}>
-              Close BUYS
-            </button>
-          </div>
-
-          {/* Main Trading Bar - Large BUY/SELL buttons */}
-          <div className="trading-bar">
-            <div className="trade-side-large trade-sell-large" onClick={handleSell}>
-              <span style={{fontSize: '0.7rem', opacity: 0.8}}>SELL</span>
-              <span>{sellPrice}</span>
-            </div>
-            <div className="stepper-center">
-              <span className="step-arrow" onClick={handleVolumeUp}>^</span>
-              <input
-                type="number"
-                className="step-val-input"
-                value={isVolumeEditing ? volumeInput : volume.toFixed(2)}
-                onChange={handleVolumeChange}
-                onFocus={handleVolumeFocus}
-                onBlur={handleVolumeBlur}
-                onKeyDown={handleVolumeKeyDown}
-                min="0.01"
-                step="0.01"
-              />
-              <span className="step-arrow" onClick={handleVolumeDown}>v</span>
-            </div>
-            <div className="trade-side-large trade-buy-large" onClick={handleBuy}>
-              <span style={{fontSize: '0.7rem', opacity: 0.8}}>BUY</span>
-              <span>{buyPrice}</span>
-            </div>
-          </div>
-
-          {/* Bottom Section - Mode Toggles and Quick Volume */}
-          <div className="trading-bottom-section">
-            {/* Mode Toggles */}
-            <div className="mode-toggles">
-              <button 
-                className={`mode-toggle-btn ${silentMode ? 'active' : ''}`}
-                onClick={handleSilentToggle}
-              >
-                Silent
-              </button>
-              <button 
-                className={`mode-toggle-btn ${oppMode ? 'active' : ''}`}
-                onClick={handleOppToggle}
-              >
-                Opp
-              </button>
-            </div>
-            
-            {/* Volume Quick Select */}
-            <div className="volume-quick-select">
-              {quickVolumeOptions.map((val) => (
-                <button
-                  key={val}
-                  className="volume-quick-btn"
-                  onClick={() => handleQuickVolume(val)}
-                >
-                  +{val}
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       </div>
 
@@ -1203,116 +2417,6 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
         </div>
       )}
 
-      {/* Open Trades Modal */}
-      {showOpenTrades && (
-        <div 
-          className="messages-popup-overlay"
-          onClick={() => setShowOpenTrades(false)}
-        >
-          <div 
-            className="messages-popup"
-            onClick={(e) => e.stopPropagation()}
-            style={{ maxHeight: '70vh' }}
-          >
-            <div className="messages-popup-header">
-              <div className="messages-popup-title">Open Trades</div>
-              <div className="messages-popup-actions">
-                <button 
-                  className="btn btn-secondary" 
-                  onClick={() => setShowOpenTrades(false)}
-                  style={{ fontSize: '11px', padding: '4px 8px' }}
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-            <div className="messages-popup-content">
-              {trades.length === 0 ? (
-                <div style={{ color: 'var(--text-secondary)', fontSize: '12px', padding: '8px' }}>No open trades</div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                  {trades.map((trade) => (
-                    <div 
-                      key={trade.ticket} 
-                      style={{ 
-                        padding: '4px 8px', 
-                        background: 'var(--bg-secondary)', 
-                        borderRadius: '4px',
-                        border: '1px solid var(--border-color)',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        minHeight: '32px'
-                      }}
-                    >
-                      <div style={{ flex: 1, display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                        <span style={{ 
-                          fontWeight: '600', 
-                          color: trade.direction === 'BUY' ? '#10b981' : '#ef4444',
-                          fontSize: '11px',
-                          minWidth: '35px'
-                        }}>
-                          {trade.direction}
-                        </span>
-                        <span style={{ color: 'var(--text-color)', fontSize: '11px', minWidth: '60px' }}>
-                          {trade.symbol || 'N/A'}
-                        </span>
-                        <span style={{ color: 'var(--text-secondary)', fontSize: '10px', minWidth: '50px' }}>
-                          #{trade.ticket}
-                        </span>
-                        <span style={{ fontSize: '10px', color: 'var(--text-secondary)', minWidth: '70px' }}>
-                          O: {trade.price_open?.toFixed(2) || 'N/A'}
-                        </span>
-                        <span style={{ fontSize: '10px', color: 'var(--text-secondary)', minWidth: '70px' }}>
-                          C: {trade.price_current?.toFixed(2) || 'N/A'}
-                        </span>
-                        <span style={{ fontSize: '10px', color: 'var(--text-secondary)', minWidth: '50px' }}>
-                          V: {trade.volume || 'N/A'}
-                        </span>
-                        <span style={{ 
-                          color: (trade.profit || 0) >= 0 ? '#10b981' : '#ef4444',
-                          fontSize: '11px',
-                          fontWeight: '600',
-                          minWidth: '70px'
-                        }}>
-                          ${(trade.profit || 0).toFixed(2)}
-                        </span>
-                      </div>
-                      <button
-                        className="btn btn-secondary"
-                        onClick={async (e) => {
-                          e.stopPropagation()
-                          try {
-                            if (trade.direction === 'BUY') {
-                              await api.closeBuys(accountId)
-                            } else {
-                              await api.closeSells(accountId)
-                            }
-                            if (onRefresh) onRefresh()
-                          } catch (error) {
-                            console.error('Error closing trade:', error)
-                          }
-                        }}
-                        style={{ 
-                          padding: '2px 6px', 
-                          fontSize: '10px',
-                          minWidth: 'auto',
-                          marginLeft: '8px',
-                          height: '24px',
-                          lineHeight: '1'
-                        }}
-                        title="Close Position"
-                      >
-                        <i className="fa-solid fa-times"></i>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

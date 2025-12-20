@@ -6,6 +6,10 @@ export function setAuth(user, pass) {
   authHeader = "Basic " + btoa(`${user}:${pass}`);
 }
 
+export function isAuthenticated() {
+  return !!authHeader;
+}
+
 async function request(path, options = {}) {
   if (!authHeader) {
     throw new Error("Not authenticated. Please log in first.");
@@ -73,7 +77,20 @@ export const api = {
   closeBuys: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_buys`, { method: "POST" }),
   closeSells: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_sells`, { method: "POST" }),
   closeAll: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_all`, { method: "POST" }),
+  modifyPosition: async (id, ticket, sl, tp) => {
+    try {
+      return await request(`/api/accounts/${encodeURIComponent(id)}/modify_position/${encodeURIComponent(ticket)}`, {
+        method: "POST",
+        body: JSON.stringify({ sl, tp })
+      })
+    } catch (error) {
+      console.error("Modify position error:", error)
+      throw error
+    }
+  },
   closePosition: (id, ticket) => request(`/api/accounts/${encodeURIComponent(id)}/close_position/${encodeURIComponent(ticket)}`, { method: "POST" }),
+  scheduleCloseOnResume: (id, ticket) => request(`/api/accounts/${encodeURIComponent(id)}/schedule_close_on_resume/${encodeURIComponent(ticket)}`, { method: "POST" }),
+  cancelScheduleCloseOnResume: (id, ticket) => request(`/api/accounts/${encodeURIComponent(id)}/cancel_schedule_close_on_resume/${encodeURIComponent(ticket)}`, { method: "POST" }),
   silentToggle: (id) => request(`/api/accounts/${encodeURIComponent(id)}/silent_toggle`, { method: "POST" }),
   resetDefaults: (id) => request(`/api/accounts/${encodeURIComponent(id)}/reset_defaults`, { method: "POST" }),
   directionOverride: (payload) =>
@@ -351,12 +368,85 @@ export const api = {
     }
   },
   
+  isAuthenticated: isAuthenticated,
+  addUserMessage: async (accountId, text, type = 'note') => {
+    // If not authenticated, just return success (message shown locally)
+    if (!isAuthenticated()) {
+      return { ok: true, message: { text, type } }
+    }
+    try {
+      return await request(`/api/accounts/${encodeURIComponent(accountId)}/messages/user`, {
+        method: "POST",
+        body: JSON.stringify({ text, type })
+      })
+    } catch (error) {
+      // If auth error, still return success (message shown locally)
+      if (error.message?.includes('Not authenticated') || error.message?.includes('Authentication failed')) {
+        return { ok: true, message: { text, type } }
+      }
+      console.error('Error adding user message:', error)
+      throw error
+    }
+  },
   getUserMessages: async (accountId, limit = 100) => {
     try {
       const params = new URLSearchParams({ limit: limit.toString() })
       return await request(`/api/accounts/${accountId}/messages/user?${params}`)
     } catch (error) {
       console.error("Get user messages error:", error)
+      throw error
+    }
+  },
+  
+  markUserMessagesViewed: async (accountId, messageIds) => {
+    try {
+      return await request(`/api/accounts/${encodeURIComponent(accountId)}/messages/user/mark_viewed`, {
+        method: "POST",
+        body: JSON.stringify({ ids: messageIds })
+      })
+    } catch (error) {
+      console.error("Mark user messages viewed error:", error)
+      throw error
+    }
+  },
+  
+  isTradingLive: async (accountId) => {
+    try {
+      return await request(`/api/accounts/${accountId}/is_trading_live`)
+    } catch (error) {
+      console.error("Check trading live error:", error)
+      throw error
+    }
+  },
+  
+  scheduleAction: async (accountId, actionType, params = {}) => {
+    try {
+      return await request(`/api/accounts/${accountId}/schedule_action/${actionType}`, {
+        method: "POST",
+        body: JSON.stringify({ params })
+      })
+    } catch (error) {
+      console.error("Schedule action error:", error)
+      throw error
+    }
+  },
+  
+  cancelScheduledAction: async (accountId, actionType) => {
+    try {
+      return await request(`/api/accounts/${accountId}/cancel_scheduled_action/${actionType}`, {
+        method: "POST"
+      })
+    } catch (error) {
+      console.error("Cancel scheduled action error:", error)
+      throw error
+    }
+  },
+  
+  getScheduledActions: async (accountId) => {
+    try {
+      return await request(`/api/accounts/${accountId}/scheduled_actions`)
+    } catch (error) {
+      console.error("Get scheduled actions error:", error)
       throw error
     }
   },

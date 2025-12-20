@@ -2022,15 +2022,247 @@ body:has(.messages-popup-backdrop) .chart-overlay-controls {
   left: 0;
   right: 0;
   background: #ffffff;
-  z-index: 10008; /* Above backdrop to ensure footer is never blurred */
+  z-index: 10015 !important; /* Above backdrop (10004), messages popup (10007), and all other elements */
   border-top: 1px solid #e5e7eb;
   padding: 8px 20px;
   display: flex;
   gap: 8px;
-  z-index: 10003; /* Above popup overlay (10002) - always clickable */
   height: 40px;
   align-items: center;
   pointer-events: auto; /* Ensure tabs are always clickable */
+  justify-content: flex-start;
+}
+
+.footer-close-buttons {
+  display: flex;
+  gap: 6px;
+  margin-left: 40px; /* Space from Closed Trades tab */
+  margin-right: 40px; /* Space before volume stepper */
+}
+
+.footer-action-btn {
+  padding: 4px 10px;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #111827;
+  cursor: pointer;
+  transition: all 0.2s;
+  white-space: nowrap;
+  position: relative;
+}
+
+.footer-action-btn:hover {
+  background: #f3f4f6;
+  border-color: #d1d5db;
+}
+
+.footer-action-btn.btn-close-sells,
+.footer-action-btn.btn-close-buys {
+  color: #dc2626;
+  border-color: #fecaca;
+}
+
+.footer-action-btn.btn-close-sells:hover,
+.footer-action-btn.btn-close-buys:hover {
+  background: #fee2e2;
+  border-color: #fca5a5;
+}
+
+.footer-action-btn.btn-close-all {
+  color: #dc2626;
+  border-color: #fecaca;
+  font-weight: 600;
+}
+
+.footer-action-btn.btn-close-all:hover {
+  background: #fee2e2;
+  border-color: #fca5a5;
+}
+
+.footer-volume-stepper {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  margin-right: 40px; /* Space before trade buttons */
+}
+
+.footer-step-arrow {
+  cursor: pointer;
+  color: #6b7280;
+  font-size: 12px;
+  transition: color 0.2s;
+  user-select: none;
+  line-height: 1;
+}
+
+.footer-step-arrow:hover {
+  color: #111827;
+}
+
+.footer-step-val-input {
+  font-size: 12px;
+  font-weight: 600;
+  color: #111827;
+  background: transparent;
+  border: none;
+  text-align: center;
+  width: 50px;
+  padding: 2px 0;
+  outline: none;
+  -moz-appearance: textfield;
+}
+
+.footer-step-val-input::-webkit-outer-spin-button,
+.footer-step-val-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.footer-step-val-input:focus {
+  background: rgba(59, 130, 246, 0.1);
+  border-radius: 4px;
+}
+
+/* Footer Trade Buttons (BUY/SELL) */
+.messages-tabs-trade-buttons {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-right: 40px; /* Space before Actions button */
+}
+
+.footer-trade-btn {
+  padding: 6px 12px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 70px;
+  border: 2px solid;
+  position: relative;
+}
+
+.footer-sell-btn {
+  background: #fee2e2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.footer-sell-btn:hover {
+  background: #fecaca;
+  border-color: #fca5a5;
+}
+
+.footer-buy-btn {
+  background: #dbeafe;
+  border-color: #bfdbfe;
+  color: #1e40af;
+}
+
+.footer-buy-btn:hover {
+  background: #bfdbfe;
+  border-color: #93c5fd;
+}
+
+.messages-tabs-actions {
+  position: relative;
+  z-index: 10020 !important; /* Ensure actions container is above everything */
+  isolation: isolate; /* Create new stacking context */
+}
+
+.actions-tab {
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #6b7280;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.actions-tab:hover {
+  background: #f3f4f6;
+  color: #111827;
+}
+
+/* Actions Popup */
+.actions-popup {
+  position: absolute; /* Keep absolute for proper positioning relative to Actions button */
+  bottom: calc(100% + 8px);
+  right: 0;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 200px;
+  z-index: 10020 !important; /* Above everything: backdrop (10004), messages popup (10007), stats bar (10009), etc. */
+  pointer-events: auto; /* Ensure popup is clickable */
+  /* Ensure popup itself is never blurred */
+  backdrop-filter: none !important;
+  filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  isolation: isolate; /* Create new stacking context */
+}
+
+.actions-popup-row {
+  display: flex;
+  gap: 8px;
+}
+
+.actions-popup-row-single {
+  justify-content: center;
+}
+
+.actions-popup-row-single .action-popup-btn {
+  flex: 0 1 auto;
+  min-width: 150px;
+}
+
+.action-popup-btn {
+  flex: 1;
+  padding: 8px 12px;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #111827;
+  cursor: pointer;
+  transition: all 0.2s;
+  text-align: center;
+  position: relative;
+}
+
+.action-popup-btn:hover {
+  background: #f3f4f6;
+  border-color: #d1d5db;
+}
+
+.action-popup-btn.active {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+.action-popup-btn.active:hover {
+  background: #2563eb;
+  border-color: #2563eb;
 }
 
 .message-tab {
@@ -2054,6 +2286,19 @@ body:has(.messages-popup-backdrop) .chart-overlay-controls {
 .message-tab.active {
   color: #2563eb;
   background: #eff6ff;
+}
+
+/* Scheduled Action Indicator (Black Dot) */
+.scheduled-action-indicator {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  background: #000000;
+  border-radius: 50%;
+  z-index: 1;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.3);
 }
 
 .message-tab.active::after {
@@ -2081,6 +2326,21 @@ body:has(.messages-popup-backdrop) .chart-overlay-controls {
   backdrop-filter: blur(2px);
   /* Ensure backdrop blur doesn't affect pop-up above it */
   -webkit-backdrop-filter: blur(2px);
+}
+
+/* When opened from trade page, allow clicks through backdrop to interact with trade page */
+.messages-popup-backdrop.allow-trade-page-interaction {
+  pointer-events: none;
+}
+
+.messages-popup-backdrop.allow-trade-page-interaction ~ .messages-popup-overlay,
+.messages-popup-backdrop.allow-trade-page-interaction ~ * .messages-popup-overlay {
+  pointer-events: none;
+}
+
+.messages-popup-backdrop.allow-trade-page-interaction ~ .messages-popup-overlay .messages-popup,
+.messages-popup-backdrop.allow-trade-page-interaction ~ * .messages-popup-overlay .messages-popup {
+  pointer-events: auto;
 }
 
 /* When in fullscreen mode (or mini chart disabled), ensure fullscreen charts are not blurred */
@@ -2122,6 +2382,16 @@ body:has(.chart-wrapper.fullscreen) .messages-popup-backdrop {
   pointer-events: none; /* Allow clicks through to backdrop, except popup */
   /* Ensure overlay itself is never blurred */
   backdrop-filter: none !important;
+}
+
+/* When opened from trade page, allow clicks through overlay to interact with trade page */
+.messages-popup-overlay.allow-trade-page-interaction {
+  pointer-events: none;
+}
+
+.messages-popup-overlay.allow-trade-page-interaction .messages-popup {
+  pointer-events: auto;
+}
   filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -2173,8 +2443,8 @@ body:has(.chart-wrapper.fullscreen) .messages-popup-backdrop {
   padding: 0; /* Remove padding - handled by child elements */
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
   pointer-events: auto; /* Allow clicks on this container */
-  min-width: 720px; /* 400px chart + 16px gap + 300px controls + some padding */
-  width: fit-content; /* Only take as much space as needed, but respect min-width */
+  min-width: 400px; /* Minimum width for chart */
+  width: 100%; /* Fill available width */
   max-width: 100%; /* Don't exceed container width */
 }
 
@@ -2192,18 +2462,18 @@ body:has(.chart-wrapper.fullscreen) .messages-popup-backdrop {
   box-sizing: border-box;
 }
 
-/* Chart and controls content area with top padding */
+/* Chart content area with top padding */
 .messages-popup-mini-chart-content {
   display: flex;
-  gap: 16px;
   padding: 12px;
   padding-top: 16px; /* Extra top padding to prevent cutoff */
+  width: 100%;
 }
 
 .messages-popup-mini-chart {
-  flex: 1 1 400px; /* flex-grow, flex-shrink, flex-basis - allow grow, prevent shrinking below 400px */
+  flex: 1; /* Fill available width */
   min-width: 400px;
-  max-width: 600px; /* Prevent it from getting too wide */
+  width: 100%;
   height: 250px;
   border-radius: 6px;
   overflow: hidden;
@@ -2454,6 +2724,17 @@ body:has(.chart-wrapper.fullscreen) .messages-popup {
   color: #dc2626;
 }
 
+.trade-close-on-resume-btn {
+  background: transparent !important;
+  border: none !important;
+  color: #3b82f6 !important;
+}
+
+.trade-close-on-resume-btn:hover {
+  background: rgba(59, 130, 246, 0.1) !important;
+  color: #2563eb !important;
+}
+
 [data-theme="dark"] .trade-card {
   background: var(--bg-secondary);
   border-color: var(--border-color);
@@ -2497,13 +2778,46 @@ body:has(.chart-wrapper.fullscreen) .messages-popup {
 .trading-bar {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   padding: 12px;
   background: #f9fafb;
   border: 1px solid #e5e7eb;
   border-radius: 6px;
   gap: 8px; /* Ensure gap between elements */
-  overflow: hidden; /* Prevent buttons from overflowing */
+  overflow: visible; /* Allow Silent button to be visible below SELL */
+}
+
+/* Container for SELL button and Silent button */
+.trade-side-container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Silent button container below SELL button */
+.silent-button-container {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.silent-button-container .mode-toggle-btn {
+  width: 100%;
+  padding: 6px 12px;
+}
+
+/* Opp button container below BUY button */
+.opp-button-container {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.opp-button-container .mode-toggle-btn {
+  width: 100%;
+  padding: 6px 12px;
 }
 
 /* Large Trade Side Buttons (Main BUY/SELL - swapped from close buttons) */
@@ -2549,6 +2863,11 @@ body:has(.chart-wrapper.fullscreen) .messages-popup {
 .trade-buy-large:hover {
   background: #bfdbfe !important;
   border-color: #93c5fd !important;
+}
+
+/* Both SELL and BUY containers should align their buttons at the top */
+.trade-side-container {
+  align-items: stretch;
 }
 
 /* Regular trade-side (for compatibility with other components) */
@@ -2599,6 +2918,7 @@ body:has(.chart-wrapper.fullscreen) .messages-popup {
   align-items: center;
   gap: 4px;
   padding: 0 12px;
+  align-self: center; /* Center align with trade buttons */
 }
 
 .step-arrow {
@@ -2641,6 +2961,36 @@ body:has(.chart-wrapper.fullscreen) .messages-popup {
 .step-val-input:focus {
   background: rgba(59, 130, 246, 0.1);
   border-radius: 4px;
+}
+
+/* Trade S/L and T/P Input */
+.trade-sl-tp-input {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-color);
+  background: transparent;
+  position: relative;
+  z-index: 10010 !important; /* Above popup backdrop and overlay to ensure it's clickable */
+  pointer-events: auto !important; /* Ensure input is always clickable */
+  border: 1px solid var(--border-color);
+  text-align: center;
+  width: 50px;
+  padding: 2px 4px;
+  outline: none;
+  border-radius: 4px;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.trade-sl-tp-input::-webkit-outer-spin-button,
+.trade-sl-tp-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.trade-sl-tp-input:focus {
+  background: rgba(59, 130, 246, 0.1);
+  border-color: #3b82f6;
 }
 
 /* Bottom Section - Mode Toggles and Quick Volume */
@@ -4021,4 +4371,29 @@ body.refreshing {
 button.pill.refreshing {
   opacity: 0.7;
   pointer-events: none;
+}
+
+/* Trade Page - Use Step Row (standalone button) */
+.use-step-row {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.use-step-row .action-btn {
+  width: 100%;
+  max-width: 200px;
+}
+
+/* Trade Page - Close Actions Row (three buttons in a row) */
+.close-actions-row {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.close-actions-row .action-btn {
+  flex: 1;
+  min-width: 0;
 }

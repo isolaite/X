@@ -107,6 +107,20 @@ function Settings({ accountId, accountInfo, onBack, onRefresh, userQuotes = [] }
     window.dispatchEvent(new CustomEvent('popupSettingsChanged', { detail: popupSettings }))
   }, [popupSettings])
 
+  // S/L and T/P Display Mode
+  const [slTpDisplayMode, setSlTpDisplayMode] = useState(() => {
+    const saved = localStorage.getItem('slTpDisplayMode')
+    return saved || 'currency'
+  })
+
+  useEffect(() => {
+    localStorage.setItem('slTpDisplayMode', slTpDisplayMode)
+    // Dispatch event to notify other components to update their display
+    window.dispatchEvent(new CustomEvent('slTpDisplayModeChanged', { detail: slTpDisplayMode }))
+  }, [slTpDisplayMode])
+
+  // Default TP/SL values for right-click
+
   // Update visible pairs when user quotes change
   useEffect(() => {
     if (userQuotes && userQuotes.length > 0) {
@@ -473,6 +487,57 @@ function Settings({ accountId, accountInfo, onBack, onRefresh, userQuotes = [] }
                   <span className={`settings-toggle-slider ${popupSettings.showMiniChartInFullscreen ? 'active' : ''}`}></span>
                 </label>
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* Trading Display Settings */}
+        <div className="settings-category">
+          <div 
+            className="settings-category-header"
+            onClick={() => setSelectedCategory(selectedCategory === 'tradingDisplay' ? null : 'tradingDisplay')}
+          >
+            <span className="settings-category-title">Trading Display</span>
+            <i className={`fa-solid fa-chevron-${selectedCategory === 'tradingDisplay' ? 'down' : 'right'}`}></i>
+          </div>
+          {selectedCategory === 'tradingDisplay' && (
+            <div className="settings-category-content">
+              <p className="settings-description" style={{ marginBottom: '16px', fontSize: '12px', color: 'var(--text-color)' }}>
+                Configure how Stop Loss (S/L) and Take Profit (T/P) values are displayed on trade cards and in the open trades section.
+              </p>
+              
+              <div className="settings-item">
+                <div className="settings-item-info">
+                  <div className="settings-item-title">S/L & T/P Display Mode</div>
+                  <div className="settings-item-description">
+                    Choose whether to display Stop Loss and Take Profit as currency amounts ($) or as trade prices.
+                    This affects how S/L and T/P are shown on trade cards and in the open trades section.
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    className={`mode-toggle-btn ${slTpDisplayMode === 'currency' ? 'active' : ''}`}
+                    onClick={() => setSlTpDisplayMode('currency')}
+                    style={{ minWidth: '100px' }}
+                  >
+                    Currency ($)
+                  </button>
+                  <button
+                    className={`mode-toggle-btn ${slTpDisplayMode === 'price' ? 'active' : ''}`}
+                    onClick={() => setSlTpDisplayMode('price')}
+                    style={{ minWidth: '100px' }}
+                  >
+                    Price
+                  </button>
+                </div>
+              </div>
+              
+              <div className="settings-selected-count" style={{ marginTop: '12px', background: '#dbeafe', color: '#1e40af', padding: '8px', borderRadius: '4px', fontSize: '12px' }}>
+                {slTpDisplayMode === 'currency' 
+                  ? 'S/L and T/P will be displayed as currency amounts (e.g., +$5.54, -$4.00)'
+                  : 'S/L and T/P will be displayed as trade prices (e.g., 4338.16, 4328.16)'}
+              </div>
+
             </div>
           )}
         </div>

@@ -86,15 +86,17 @@ function TradingControls({ accountId, currentPrice, onTrade }) {
       </div>
 
       <div className="trade-actions">
-        <button className="action-btn close-sells" onClick={handleCloseSells}>
+        <button className="action-btn close-sells trade-action-large" onClick={handleCloseSells}>
           Close Sells
         </button>
-        <button className="action-btn use-step">Use Step</button>
-        <button className="action-btn close-buys" onClick={handleCloseBuys}>
+        <div className="trade-actions-middle">
+          <button className="action-btn use-step trade-action-small">Use Step</button>
+          <button className="action-btn close-all trade-action-small" onClick={handleCloseAll}>
+            Close ALL
+          </button>
+        </div>
+        <button className="action-btn close-buys trade-action-large" onClick={handleCloseBuys}>
           Close Buys
-        </button>
-        <button className="action-btn close-all" onClick={handleCloseAll}>
-          Close ALL
         </button>
       </div>
     </div>

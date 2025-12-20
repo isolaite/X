@@ -31,6 +31,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("manipulai")
 
+# Suppress CancelledError during shutdown (normal FastAPI/Starlette behavior)
+logging.getLogger("uvicorn.lifespan.on").setLevel(logging.WARNING)
+logging.getLogger("starlette.routing").setLevel(logging.WARNING)
+
 app = FastAPI(title="Manipulai API", version="0.1.0")
 security = HTTPBasic()
 
@@ -119,21 +123,32 @@ async def startup_event():
         except Exception as e:
             logger.warning(f"Could not auto-reconnect accounts: {e}")
 
+    # Register controller in bot_bridge so strategy can access it
+    from backend.bot_bridge import register_controller
+    register_controller(controller)
+    
     logger.info("Application startup complete")
 
 @app.on_event("shutdown")
 async def shutdown_event():
     """Clean up resources on shutdown."""
-    from backend.db_pool import close_pool
-    from backend.broker_cache import get_broker_cache
-    
-    # Close broker cache connections
-    get_broker_cache().clear()
-    
-    # Close database connection pool
-    close_pool()
-    
-    logger.info("Application shutdown complete")
+    try:
+        from backend.db_pool import close_pool
+        from backend.broker_cache import get_broker_cache
+        
+        # Close broker cache connections
+        get_broker_cache().clear()
+        
+        # Close database connection pool
+        close_pool()
+        
+        logger.info("Application shutdown complete")
+    except asyncio.CancelledError:
+        # Normal during shutdown, ignore
+        pass
+    except Exception as e:
+        # Log other errors but don't fail
+        logger.warning(f"Error during shutdown cleanup: {e}")
 
 
 def authenticate(credentials: HTTPBasicCredentials = Depends(security)):
@@ -199,6 +214,7 @@ class Trade(BaseModel):
     silent: bool = False
     magic: int
     time: Optional[int] = None  # Unix timestamp when position was opened
+    close_on_resume: bool = False
 
 
 class ForceTradeRequest(BaseModel):
@@ -223,6 +239,13 @@ class BotController:
         from backend.bot_bridge import get_bot, list_accounts as bridge_list_accounts
         self.get_bot = get_bot
         self.bridge_list_accounts = bridge_list_accounts
+        # Store scheduled closes: {account_id: set(ticket1, ticket2, ...)}
+        self._scheduled_closes = {}
+        # Store scheduled actions: {account_id: {action_type: action_data}}
+        # action_type can be: 'close_sells', 'close_buys', 'close_all', 'buy', 'sell', 
+        # 'hedge', 'quick_recovery', 'hedged_pause', 'ultimate_hedge', 'alert', 'stop_alert'
+        # action_data: {'type': action_type, 'params': {...}, 'timestamp': ...}
+        self._scheduled_actions = {}
     
     def _get_bot(self, account_id: str):
         """Get bot instance by account ID."""
@@ -330,6 +353,78 @@ class BotController:
         except Exception as e:
             logger.error(f"Error getting broker for account {account_id}: {e}", exc_info=True)
             return None
+    
+    def add_scheduled_close(self, account_id: str, ticket: int):
+        """Add a ticket to scheduled closes for an account."""
+        if account_id not in self._scheduled_closes:
+            self._scheduled_closes[account_id] = set()
+        self._scheduled_closes[account_id].add(ticket)
+        logger.info(f"Scheduled close on resume for account {account_id}, ticket {ticket}")
+    
+    def remove_scheduled_close(self, account_id: str, ticket: int):
+        """Remove a ticket from scheduled closes for an account."""
+        if account_id in self._scheduled_closes:
+            self._scheduled_closes[account_id].discard(ticket)
+            if not self._scheduled_closes[account_id]:
+                del self._scheduled_closes[account_id]
+    
+    def get_scheduled_closes(self, account_id: str) -> set:
+        """Get set of scheduled close tickets for an account."""
+        return self._scheduled_closes.get(account_id, set())
+    
+    def is_trading_live(self, account_id: str) -> bool:
+        """Check if trading is currently live for an account."""
+        try:
+            bot = self.get_bot(account_id)
+            if not bot:
+                return False
+            
+            # Check if bot has strategy with market conditions component
+            strategy = getattr(bot, 'strategy', None)
+            if not strategy:
+                return False
+            
+            # Check if market is open
+            components = getattr(strategy, 'components', None)
+            if not components:
+                return False
+            
+            market_conditions = getattr(components, 'market_conditions', None)
+            if not market_conditions:
+                return False
+            
+            return market_conditions.is_market_open()
+        except Exception as e:
+            logger.debug(f"Error checking if trading is live for {account_id}: {e}")
+            # If we can't check, assume trading is not live (safer)
+            return False
+    
+    def add_scheduled_action(self, account_id: str, action_type: str, params: dict = None):
+        """Schedule an action to execute when trading resumes."""
+        if account_id not in self._scheduled_actions:
+            self._scheduled_actions[account_id] = {}
+        self._scheduled_actions[account_id][action_type] = {
+            'type': action_type,
+            'params': params or {},
+            'timestamp': None  # Will be set when executed
+        }
+        logger.info(f"Scheduled action '{action_type}' for account {account_id} to execute on trading resume")
+    
+    def remove_scheduled_action(self, account_id: str, action_type: str):
+        """Remove a scheduled action."""
+        if account_id in self._scheduled_actions and action_type in self._scheduled_actions[account_id]:
+            del self._scheduled_actions[account_id][action_type]
+            if not self._scheduled_actions[account_id]:
+                del self._scheduled_actions[account_id]
+            logger.info(f"Removed scheduled action '{action_type}' for account {account_id}")
+    
+    def get_scheduled_actions(self, account_id: str) -> dict:
+        """Get all scheduled actions for an account."""
+        return self._scheduled_actions.get(account_id, {})
+    
+    def has_scheduled_action(self, account_id: str, action_type: str) -> bool:
+        """Check if an action is scheduled for an account."""
+        return account_id in self._scheduled_actions and action_type in self._scheduled_actions[account_id]
     
     def list_accounts(self, username: Optional[str] = None) -> List[Account]:
         """List all accounts from database, filtered by user if provided."""
@@ -665,9 +760,40 @@ class BotController:
         # Get positions from broker
         try:
             positions = broker.get_positions()
+            
+            # Get pending TP/SL modifications from database
+            pending_sl_tp = {}
+            from backend.db_pool import get_db_connection, USE_POOL
+            from psycopg2.extras import RealDictCursor
+            if USE_POOL:
+                try:
+                    with get_db_connection() as conn:
+                        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                            cur.execute("""
+                                SELECT ticket, sl, tp, status
+                                FROM trade_control.pending_sl_tp_modifications
+                                WHERE account_id = %s AND status IN ('pending', 'applied')
+                            """, (account_id,))
+                            for row in cur.fetchall():
+                                pending_sl_tp[row['ticket']] = {
+                                    'sl': float(row['sl']) if row['sl'] is not None else None,
+                                    'tp': float(row['tp']) if row['tp'] is not None else None,
+                                    'status': row['status']
+                                }
+                except Exception as e:
+                    logger.warning(f"Failed to load pending TP/SL from database: {e}")
+            
             trades = []
             for pos in positions:
                 direction = "BUY" if pos.type == 0 else "SELL"
+                scheduled_close = pos.ticket in self.get_scheduled_closes(account_id)
+                
+                # Use pending TP/SL from database if available, otherwise use broker values
+                # Pending values take precedence as they represent user's intended values
+                pending = pending_sl_tp.get(pos.ticket, {})
+                sl_value = pending.get('sl') if pending.get('sl') is not None else (pos.sl if pos.sl > 0 else None)
+                tp_value = pending.get('tp') if pending.get('tp') is not None else (pos.tp if pos.tp > 0 else None)
+                
                 trades.append(
                     Trade(
                         ticket=pos.ticket,
@@ -678,11 +804,12 @@ class BotController:
                         price_current=pos.price_current,
                         profit=pos.profit,
                         swap=pos.swap,
-                        sl=pos.sl if pos.sl > 0 else None,
-                        tp=pos.tp if pos.tp > 0 else None,
+                        sl=sl_value,
+                        tp=tp_value,
                         silent=pos.ticket in silent_trades,
                         magic=pos.magic,
-                        time=getattr(pos, 'time', None)  # Include time field from position
+                        time=getattr(pos, 'time', None),  # Include time field from position
+                        close_on_resume=scheduled_close
                     )
                 )
             return trades
@@ -743,9 +870,39 @@ class BotController:
                         
                         if broker:
                             positions = broker.get_positions()
+                            
+                            # Get pending TP/SL modifications from database
+                            pending_sl_tp = {}
+                            from backend.db_pool import get_db_connection, USE_POOL
+                            from psycopg2.extras import RealDictCursor
+                            if USE_POOL:
+                                try:
+                                    with get_db_connection() as conn:
+                                        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                                            cur.execute("""
+                                                SELECT ticket, sl, tp, status
+                                                FROM trade_control.pending_sl_tp_modifications
+                                                WHERE account_id = %s AND status IN ('pending', 'applied')
+                                            """, (account_id,))
+                                            for row in cur.fetchall():
+                                                pending_sl_tp[row['ticket']] = {
+                                                    'sl': float(row['sl']) if row['sl'] is not None else None,
+                                                    'tp': float(row['tp']) if row['tp'] is not None else None,
+                                                    'status': row['status']
+                                                }
+                                except Exception as e:
+                                    logger.warning(f"Failed to load pending TP/SL from database: {e}")
+                            
                             trades = []
                             for pos in positions:
                                 direction = "BUY" if pos.type == 0 else "SELL"
+                                scheduled_close = pos.ticket in self.get_scheduled_closes(account_id)
+                                
+                                # Use pending TP/SL from database if available, otherwise use broker values
+                                pending = pending_sl_tp.get(pos.ticket, {})
+                                sl_value = pending.get('sl') if pending.get('sl') is not None else (pos.sl if pos.sl > 0 else None)
+                                tp_value = pending.get('tp') if pending.get('tp') is not None else (pos.tp if pos.tp > 0 else None)
+                                
                                 trades.append(
                                     Trade(
                                         ticket=pos.ticket,
@@ -756,11 +913,12 @@ class BotController:
                                         price_current=pos.price_current,
                                         profit=pos.profit,
                                         swap=pos.swap,
-                                        sl=pos.sl if pos.sl > 0 else None,
-                                        tp=pos.tp if pos.tp > 0 else None,
+                                        sl=sl_value,
+                                        tp=tp_value,
                                         silent=False,
                                         magic=pos.magic,
-                                        time=getattr(pos, 'time', None)  # Include time field from position
+                                        time=getattr(pos, 'time', None),  # Include time field from position
+                                        close_on_resume=scheduled_close
                                     )
                                 )
                             return trades
@@ -788,9 +946,38 @@ class BotController:
                         if broker:
                             try:
                                 positions = broker.get_positions()
+                                
+                                # Get pending TP/SL modifications from database
+                                pending_sl_tp = {}
+                                from backend.db_pool import get_db_connection, USE_POOL
+                                from psycopg2.extras import RealDictCursor
+                                if USE_POOL:
+                                    try:
+                                        with get_db_connection() as conn:
+                                            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                                                cur.execute("""
+                                                    SELECT ticket, sl, tp, status
+                                                    FROM trade_control.pending_sl_tp_modifications
+                                                    WHERE account_id = %s AND status IN ('pending', 'applied')
+                                                """, (account_id,))
+                                                for row in cur.fetchall():
+                                                    pending_sl_tp[row['ticket']] = {
+                                                        'sl': float(row['sl']) if row['sl'] is not None else None,
+                                                        'tp': float(row['tp']) if row['tp'] is not None else None,
+                                                        'status': row['status']
+                                                    }
+                                    except Exception as e:
+                                        logger.warning(f"Failed to load pending TP/SL from database: {e}")
+                                
                                 trades = []
                                 for pos in positions:
                                     direction = "BUY" if pos.type == 0 else "SELL"
+                                    
+                                    # Use pending TP/SL from database if available, otherwise use broker values
+                                    pending = pending_sl_tp.get(pos.ticket, {})
+                                    sl_value = pending.get('sl') if pending.get('sl') is not None else (pos.sl if pos.sl > 0 else None)
+                                    tp_value = pending.get('tp') if pending.get('tp') is not None else (pos.tp if pos.tp > 0 else None)
+                                    
                                     trades.append(
                                         Trade(
                                             ticket=pos.ticket,
@@ -801,8 +988,8 @@ class BotController:
                                             price_current=pos.price_current,
                                             profit=pos.profit,
                                             swap=pos.swap,
-                                            sl=pos.sl if pos.sl > 0 else None,
-                                            tp=pos.tp if pos.tp > 0 else None,
+                                            sl=sl_value,
+                                            tp=tp_value,
                                             silent=False,
                                             magic=pos.magic,
                                             time=getattr(pos, 'time', None)  # Include time field from position
@@ -837,6 +1024,7 @@ class BotController:
             trades = []
             for pos in positions:
                 direction = "BUY" if pos.type == 0 else "SELL"
+                scheduled_close = pos.ticket in self.get_scheduled_closes(account_id)
                 trades.append(
                     Trade(
                         ticket=pos.ticket,
@@ -851,7 +1039,8 @@ class BotController:
                         tp=pos.tp if pos.tp > 0 else None,
                         silent=pos.ticket in silent_trades,
                         magic=pos.magic,
-                        time=getattr(pos, 'time', None)  # Include time field from position
+                        time=getattr(pos, 'time', None),  # Include time field from position
+                        close_on_resume=scheduled_close
                     )
                 )
             return trades
@@ -1938,89 +2127,203 @@ def api_force_trade(req: ForceTradeRequest, user=Depends(authenticate)):
 @app.post("/api/accounts/{account_id}/close_all")
 def api_close_all(account_id: str, user=Depends(authenticate)):
     """Close all positions. Works with or without bot running."""
+    from backend.trading_actions import close_all
+    
     # Try to get broker from manually connected account or running bot
     broker = controller.get_broker_for_account(account_id)
     if not broker:
         raise HTTPException(status_code=500, detail="Broker not connected. Please connect your account first.")
-    closed = broker.close_all_positions()
-    return {"ok": True, "closed": closed}
+    
+    result = close_all(account_id, broker)
+    if result['success']:
+        return {"ok": True, "closed": result['closed'], "total": result['total']}
+    else:
+        raise HTTPException(status_code=500, detail=f"Failed to close positions: {', '.join(result['errors'])}")
 
 
 @app.post("/api/accounts/{account_id}/close_buys")
 def api_close_buys(account_id: str, user=Depends(authenticate)):
     """Close all buy positions. Works with or without bot running."""
+    from backend.trading_actions import close_buys
+    
     # Try to get broker from bot first, then from account connection
-    bot = controller.get_bot(account_id)
-    broker = None
-    if bot:
-        broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
-
-    # If no broker from bot, get connection directly
-    if not broker:
-        broker = controller.get_broker_for_account(account_id)
-
+    broker = controller.get_broker_for_account(account_id)
     if not broker:
         raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
-    positions = broker.get_positions()
-    buy_positions = [p for p in positions if p.type == 0]
-    closed = 0
-    for pos in buy_positions:
-        if broker.close_position(pos.ticket):
-            closed += 1
-    return {"ok": True, "closed": closed}
+    
+    result = close_buys(account_id, broker)
+    if result['success']:
+        return {"ok": True, "closed": result['closed'], "total": result['total']}
+    else:
+        raise HTTPException(status_code=500, detail=f"Failed to close BUY positions: {', '.join(result['errors'])}")
 
 
 @app.post("/api/accounts/{account_id}/close_sells")
 def api_close_sells(account_id: str, user=Depends(authenticate)):
     """Close all sell positions. Works with or without bot running."""
+    from backend.trading_actions import close_sells
+    
     # Try to get broker from bot first, then from account connection
-    bot = controller.get_bot(account_id)
-    broker = None
-    if bot:
-        broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
-
-    # If no broker from bot, get connection directly
-    if not broker:
-        broker = controller.get_broker_for_account(account_id)
-
+    broker = controller.get_broker_for_account(account_id)
     if not broker:
         raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
-    positions = broker.get_positions()
-    sell_positions = [p for p in positions if p.type == 1]
-    closed = 0
-    for pos in sell_positions:
-        if broker.close_position(pos.ticket):
-            closed += 1
-    return {"ok": True, "closed": closed}
+    
+    result = close_sells(account_id, broker)
+    if result['success']:
+        return {"ok": True, "closed": result['closed'], "total": result['total']}
+    else:
+        raise HTTPException(status_code=500, detail=f"Failed to close SELL positions: {', '.join(result['errors'])}")
+
+
+@app.post("/api/accounts/{account_id}/modify_position/{ticket}")
+def api_modify_position(account_id: str, ticket: int, request: dict = None, user=Depends(authenticate)):
+    """Modify Stop Loss and/or Take Profit for a position. Works with or without bot running."""
+    from backend.trading_actions import modify_sl_tp
+    from backend.db_pool import get_db_connection, USE_POOL
+    from psycopg2.extras import RealDictCursor
+    
+    if not request or not isinstance(request, dict):
+        raise HTTPException(status_code=400, detail="Request body required with 'sl' and/or 'tp' fields")
+    
+    sl = request.get('sl')
+    tp = request.get('tp')
+    
+    # Both None is invalid
+    if sl is None and tp is None:
+        raise HTTPException(status_code=400, detail="At least one of 'sl' or 'tp' must be provided")
+    
+    # Try to get broker from bot first, then from account connection
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    result = modify_sl_tp(account_id, broker, ticket, sl, tp)
+    if result['success']:
+        # Store in database for persistence across display mode changes
+        if USE_POOL:
+            try:
+                with get_db_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("""
+                            INSERT INTO trade_control.pending_sl_tp_modifications 
+                            (account_id, ticket, sl, tp, status, applied_at)
+                            VALUES (%s, %s, %s, %s, 'applied', NOW())
+                            ON CONFLICT (account_id, ticket) 
+                            DO UPDATE SET 
+                                sl = EXCLUDED.sl,
+                                tp = EXCLUDED.tp,
+                                status = 'applied',
+                                applied_at = NOW(),
+                                updated_at = NOW()
+                        """, (account_id, ticket, sl, tp))
+                        conn.commit()
+            except Exception as e:
+                logger.warning(f"Failed to store TP/SL in database: {e}")
+        
+        return {"ok": True, "ticket": ticket, "message": f"Position {ticket} modified successfully"}
+    else:
+        # If modification failed (e.g., market closed), store as pending in database
+        error_msg = result.get('error', '')
+        is_market_closed = 'market closed' in error_msg.lower() or '10018' in str(error_msg)
+        
+        if USE_POOL and is_market_closed:
+            try:
+                with get_db_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("""
+                            INSERT INTO trade_control.pending_sl_tp_modifications 
+                            (account_id, ticket, sl, tp, status, error_message)
+                            VALUES (%s, %s, %s, %s, 'pending', %s)
+                            ON CONFLICT (account_id, ticket) 
+                            DO UPDATE SET 
+                                sl = EXCLUDED.sl,
+                                tp = EXCLUDED.tp,
+                                status = 'pending',
+                                error_message = EXCLUDED.error_message,
+                                updated_at = NOW()
+                        """, (account_id, ticket, sl, tp, error_msg))
+                        conn.commit()
+            except Exception as e:
+                logger.warning(f"Failed to store pending TP/SL in database: {e}")
+        
+        raise HTTPException(status_code=400, detail=result.get('error', f"Failed to modify position {ticket}"))
 
 
 @app.post("/api/accounts/{account_id}/close_position/{ticket}")
 def api_close_position(account_id: str, ticket: int, user=Depends(authenticate)):
     """Close a single position by ticket. Works with or without bot running."""
     import time
+    from backend.trading_actions import close_position
     
     # Try to get broker from bot first, then from account connection
-    bot = controller.get_bot(account_id)
-    broker = None
-    if bot:
-        broker = getattr(bot, 'broker', None) or getattr(bot, 'broker_adapter', None)
-    
-    # If no broker from bot, get connection directly
-    if not broker:
-        broker = controller.get_broker_for_account(account_id)
-    
+    broker = controller.get_broker_for_account(account_id)
     if not broker:
         raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
     
-    success = broker.close_position(ticket)
-    if success:
+    result = close_position(account_id, broker, ticket)
+    if result['success']:
         # Give MT5 a moment to process the closed trade before returning
-        # This ensures the trade appears in history immediately
         time.sleep(0.3)  # 300ms delay to allow MT5 to process
+        
+        # Remove from scheduled closes if it was scheduled
+        controller.remove_scheduled_close(account_id, ticket)
         
         return {"ok": True, "closed": True, "message": f"Position {ticket} closed successfully", "ticket": ticket}
     else:
-        raise HTTPException(status_code=400, detail=f"Failed to close position {ticket}")
+        raise HTTPException(status_code=400, detail=result.get('error', f"Failed to close position {ticket}"))
+
+
+@app.post("/api/accounts/{account_id}/schedule_close_on_resume/{ticket}")
+def api_schedule_close_on_resume(account_id: str, ticket: int, user=Depends(authenticate)):
+    """Schedule a position to close when trading resumes (after broker stop, weekend, etc.)."""
+    # Store the scheduled close
+    controller.add_scheduled_close(account_id, ticket)
+    
+    return {"ok": True, "scheduled": True, "message": f"Position {ticket} scheduled to close when trading resumes", "ticket": ticket}
+
+
+@app.post("/api/accounts/{account_id}/cancel_schedule_close_on_resume/{ticket}")
+def api_cancel_schedule_close_on_resume(account_id: str, ticket: int, user=Depends(authenticate)):
+    """Cancel a scheduled close on resume for a position."""
+    # Remove the scheduled close
+    controller.remove_scheduled_close(account_id, ticket)
+    
+    return {"ok": True, "cancelled": True, "message": f"Scheduled close cancelled for position {ticket}", "ticket": ticket}
+
+
+@app.get("/api/accounts/{account_id}/is_trading_live")
+def api_is_trading_live(account_id: str, user=Depends(authenticate)):
+    """Check if trading is currently live for an account."""
+    is_live = controller.is_trading_live(account_id)
+    return {"ok": True, "is_live": is_live}
+
+
+@app.post("/api/accounts/{account_id}/schedule_action/{action_type}")
+def api_schedule_action(account_id: str, action_type: str, request: dict = None, user=Depends(authenticate)):
+    """Schedule an action to execute when trading resumes."""
+    valid_actions = ['close_sells', 'close_buys', 'close_all', 'buy', 'sell', 
+                     'hedge', 'quick_recovery', 'hedged_pause', 'ultimate_hedge', 
+                     'alert', 'stop_alert', 'modify_sl_tp']
+    if action_type not in valid_actions:
+        raise HTTPException(status_code=400, detail=f"Invalid action type. Must be one of: {valid_actions}")
+    
+    params = request.get('params', {}) if isinstance(request, dict) else {}
+    controller.add_scheduled_action(account_id, action_type, params)
+    return {"ok": True, "action_type": action_type, "scheduled": True}
+
+
+@app.post("/api/accounts/{account_id}/cancel_scheduled_action/{action_type}")
+def api_cancel_scheduled_action(account_id: str, action_type: str, user=Depends(authenticate)):
+    """Cancel a scheduled action."""
+    controller.remove_scheduled_action(account_id, action_type)
+    return {"ok": True, "action_type": action_type, "scheduled": False}
+
+
+@app.get("/api/accounts/{account_id}/scheduled_actions")
+def api_get_scheduled_actions(account_id: str, user=Depends(authenticate)):
+    """Get all scheduled actions for an account."""
+    actions = controller.get_scheduled_actions(account_id)
+    return {"ok": True, "actions": actions}
 
 
 @app.post("/api/accounts/{account_id}/buy")
@@ -2878,7 +3181,7 @@ def get_user_messages(account_id: str, limit: int = 100, user=Depends(authentica
         with get_db_connection() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute("""
-                    SELECT id, message, message_type, created_at
+                    SELECT id, message, message_type, created_at, viewed_at
                     FROM trade_control.user_messages
                     WHERE account_id = %s
                     ORDER BY created_at DESC
@@ -2892,7 +3195,8 @@ def get_user_messages(account_id: str, limit: int = 100, user=Depends(authentica
                             "id": msg["id"],
                             "text": msg["message"],
                             "type": msg["message_type"],
-                            "timestamp": msg["created_at"].isoformat() if msg["created_at"] else None
+                            "timestamp": msg["created_at"].isoformat() if msg["created_at"] else None,
+                            "viewed_at": msg["viewed_at"].isoformat() if msg["viewed_at"] else None
                         }
                         for msg in messages
                     ]
@@ -2900,6 +3204,86 @@ def get_user_messages(account_id: str, limit: int = 100, user=Depends(authentica
     except Exception as e:
         logger.error(f"Error getting user messages: {e}", exc_info=True)
         return {"messages": []}
+
+
+@app.post("/api/accounts/{account_id}/messages/user")
+def add_user_message(account_id: str, message: dict, user=Depends(authenticate)):
+    """Add a user message (alert/notification) for an account."""
+    from backend.db_pool import get_db_connection, USE_POOL
+    from psycopg2.extras import RealDictCursor
+    
+    text = message.get("text", "")
+    msg_type = message.get("type", "note")  # 'note', 'alert', 'warning', 'success', 'error'
+    
+    if not text:
+        raise HTTPException(status_code=400, detail="Message text is required")
+    
+    if not USE_POOL:
+        # If database not available, just return success (message shown locally)
+        return {"ok": True, "message": {"text": text, "type": msg_type}}
+    
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    INSERT INTO trade_control.user_messages (account_id, message, message_type, created_at)
+                    VALUES (%s, %s, %s, NOW())
+                    RETURNING id, account_id, message, message_type, created_at
+                """, (account_id, text, msg_type))
+                result = cur.fetchone()
+                conn.commit()
+                
+                return {
+                    "ok": True,
+                    "message": {
+                        "id": result["id"],
+                        "account_id": result["account_id"],
+                        "text": result["message"],
+                        "type": result["message_type"],
+                        "timestamp": result["created_at"].isoformat() if result["created_at"] else None
+                    }
+                }
+    except Exception as e:
+        logger.error(f"Error adding user message: {e}", exc_info=True)
+        # Don't fail - message is shown locally anyway
+        return {"ok": True, "message": {"text": text, "type": msg_type}}
+
+
+@app.post("/api/accounts/{account_id}/messages/user/mark_viewed")
+def mark_user_messages_viewed(account_id: str, message_ids: dict, user=Depends(authenticate)):
+    """Mark user messages as viewed by setting viewed_at timestamp."""
+    from backend.db_pool import get_db_connection, USE_POOL
+    from psycopg2.extras import RealDictCursor
+    
+    ids = message_ids.get("ids", [])
+    
+    if not ids or not isinstance(ids, list):
+        raise HTTPException(status_code=400, detail="Message IDs list is required")
+    
+    if not USE_POOL:
+        return {"ok": True, "marked": 0}
+    
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                # Only update messages that haven't been viewed yet (viewed_at IS NULL)
+                cur.execute("""
+                    UPDATE trade_control.user_messages
+                    SET viewed_at = NOW()
+                    WHERE account_id = %s
+                      AND id = ANY(%s)
+                      AND viewed_at IS NULL
+                """, (account_id, ids))
+                rows_updated = cur.rowcount
+                conn.commit()
+                
+                return {
+                    "ok": True,
+                    "marked": rows_updated
+                }
+    except Exception as e:
+        logger.error(f"Error marking user messages as viewed: {e}", exc_info=True)
+        return {"ok": False, "error": str(e)}
 
 
 @app.get("/api/accounts/{account_id}/orders/history")

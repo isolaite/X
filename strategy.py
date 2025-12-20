@@ -2099,6 +2099,12 @@ class LogicV9AdvancedRegime:
             self._send_telegram_alert("✅ Market is now OPEN. Bot is active.")
             self.market_is_currently_open = True
             
+            # Close scheduled trades when market opens
+            self._close_scheduled_trades_on_resume()
+            
+            # Execute scheduled actions when market opens
+            self._execute_scheduled_actions()
+            
         elif not is_open_now and self.market_is_currently_open:
             self.logger.info("Market has just closed. Sending Telegram alert.")
             self._send_telegram_alert("🛑 Market is now CLOSED. Bot is paused.")
@@ -5689,6 +5695,111 @@ class LogicV9AdvancedRegime:
             self.silent_mode.remove_silent_trade(ticket)
             self.silent_trades.discard(ticket)
         return True
+    
+    def _close_scheduled_trades_on_resume(self):
+        """Close trades that were scheduled to close when trading resumes."""
+        if not self.account_id:
+            return
+        
+        try:
+            # Import here to avoid circular dependencies
+            from backend.bot_bridge import get_controller
+            controller = get_controller()
+            if not controller:
+                return
+            
+            scheduled_tickets = controller.get_scheduled_closes(self.account_id)
+            if not scheduled_tickets:
+                return
+            
+            self.logger.info(f"Market opened. Closing {len(scheduled_tickets)} scheduled trades: {scheduled_tickets}")
+            
+            # Add bot message
+            try:
+                from backend.db_pool import get_db_connection
+                from psycopg2.extras import RealDictCursor
+                with get_db_connection() as conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        cur.execute("""
+                            INSERT INTO trade_control.bot_messages (account_id, message, message_type, level, timestamp)
+                            VALUES (%s, %s, %s, %s, NOW())
+                        """, (self.account_id, f"Market opened. Processing {len(scheduled_tickets)} scheduled trade close(s)...", 'info', 'INFO'))
+                        conn.commit()
+            except Exception as e:
+                self.logger.debug(f"Could not save bot message: {e}")
+            
+            positions = self._get_positions(include_silent=True)
+            
+            closed_count = 0
+            for ticket in scheduled_tickets:
+                position = next((p for p in positions if p.ticket == ticket), None)
+                if position:
+                    success = self._close_position(position, "Scheduled close on trading resume")
+                    if success:
+                        closed_count += 1
+                        controller.remove_scheduled_close(self.account_id, ticket)
+                        self.logger.info(f"Closed scheduled trade {ticket} on market resume")
+                        
+                        # Add bot message for each closed trade
+                        try:
+                            from backend.db_pool import get_db_connection
+                            from psycopg2.extras import RealDictCursor
+                            with get_db_connection() as conn:
+                                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                                    cur.execute("""
+                                        INSERT INTO trade_control.bot_messages (account_id, message, message_type, level, timestamp)
+                                        VALUES (%s, %s, %s, %s, NOW())
+                                    """, (self.account_id, f"Closed scheduled trade #{ticket} on market resume", 'success', 'INFO'))
+                                    conn.commit()
+                        except Exception as e:
+                            self.logger.debug(f"Could not save bot message: {e}")
+                    else:
+                        self.logger.warning(f"Failed to close scheduled trade {ticket}")
+                else:
+                    # Trade may have been closed already, remove from scheduled list
+                    controller.remove_scheduled_close(self.account_id, ticket)
+                    self.logger.info(f"Scheduled trade {ticket} not found (may have been closed), removing from schedule")
+            
+            if closed_count > 0:
+                self._send_telegram_alert(f"✅ Closed {closed_count} scheduled trade(s) on market resume")
+                
+                # Add final bot message
+                try:
+                    from backend.db_pool import get_db_connection
+                    from psycopg2.extras import RealDictCursor
+                    with get_db_connection() as conn:
+                        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                            cur.execute("""
+                                INSERT INTO trade_control.bot_messages (account_id, message, message_type, level, timestamp)
+                                VALUES (%s, %s, %s, %s, NOW())
+                            """, (self.account_id, f"Successfully closed {closed_count} scheduled trade(s) on market resume", 'success', 'INFO'))
+                            conn.commit()
+                except Exception as e:
+                    self.logger.debug(f"Could not save bot message: {e}")
+        except Exception as e:
+            self.logger.error(f"Error closing scheduled trades on resume: {e}", exc_info=True)
+    
+    def _execute_scheduled_actions(self):
+        """Execute scheduled actions when trading resumes."""
+        if not self.account_id:
+            return
+        
+        try:
+            from backend.scheduled_action_executor import execute_scheduled_actions
+            broker = self.broker_adapter
+            if not broker:
+                self.logger.warning("No broker adapter available for executing scheduled actions")
+                return
+            
+            symbol = getattr(self, 'symbol', 'XAUUSD')
+            result = execute_scheduled_actions(self.account_id, broker, symbol)
+            
+            if result['executed'] > 0:
+                self.logger.info(f"Executed {result['executed']} scheduled actions on market resume")
+                if result['errors']:
+                    self.logger.warning(f"Some scheduled actions failed: {', '.join(result['errors'])}")
+        except Exception as e:
+            self.logger.error(f"Error executing scheduled actions on resume: {e}", exc_info=True)
 
     # --- TELEGRAM & SCHEDULER FUNCTIONS ---
 
