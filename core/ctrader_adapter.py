@@ -19,11 +19,11 @@ try:
         ProtoOAApplicationAuthReq,
         ProtoOAAccountAuthReq,
         ProtoOAAccountAuthRes,
-        ProtoOAMarketDataSnapshotFullRefresh,
-        ProtoOANewOrderSingle,
-        ProtoOAOrderCancelRequest,
-        ProtoOAModifyOrder,
-        ProtoOAPositionReport
+        ProtoOANewOrderReq,
+        ProtoOAClosePositionReq,
+        ProtoOAAmendPositionSLTPReq,
+        ProtoOASpotEvent,
+        ProtoOADepthEvent
     )
     CTRADER_OPEN_API_AVAILABLE = True
 except ImportError:
@@ -41,7 +41,7 @@ class CTraderAdapter(BrokerAdapter):
     Connects to IC Markets via cTrader Open API.
     """
     
-    def __init__(self, account_id: str, password: str, server: str, logger: logging.Logger):
+    def __init__(self, account_id: str, password: str, server: str, logger: logging.Logger, access_token: Optional[str] = None, refresh_token: Optional[str] = None, token_expires_at = None):
         """
         Initialize cTrader adapter.
         
@@ -50,6 +50,9 @@ class CTraderAdapter(BrokerAdapter):
             password: Account password (not used directly - OAuth handles authentication)
             server: Server name (e.g., "cTrader demo" or "ICMarketsSC-cTrader02")
             logger: Logger instance
+            access_token: OAuth access token (if using OAuth authentication)
+            refresh_token: OAuth refresh token (if using OAuth authentication)
+            token_expires_at: Token expiration datetime (if using OAuth authentication)
         """
         self.account_id = account_id
         self.password = password
@@ -60,11 +63,12 @@ class CTraderAdapter(BrokerAdapter):
         self._account_info_cache = None
         self._client_id = os.getenv("CTRADER_CLIENT_ID")
         self._client_secret = os.getenv("CTRADER_CLIENT_SECRET")
-        self._access_token = os.getenv("CTRADER_ACCESS_TOKEN")
-        self._refresh_token = os.getenv("CTRADER_REFRESH_TOKEN")
+        # Use provided tokens or fall back to environment variables
+        self._access_token = access_token or os.getenv("CTRADER_ACCESS_TOKEN")
+        self._refresh_token = refresh_token or os.getenv("CTRADER_REFRESH_TOKEN")
+        self._token_expires_at = token_expires_at
         self._auth_response_received = False
         self._auth_event = threading.Event()
-        self._token_expires_at = None
         self._position_cache = {}
         self._symbols_cache = {}
         
@@ -362,7 +366,7 @@ class CTraderAdapter(BrokerAdapter):
                 try:
                     from ctrader_open_api import Protobuf
                     from ctrader_open_api.messages.OpenApiMessages_pb2 import (
-                        ProtoOAAccountAuthRes, ProtoOAPositionReport, ProtoOAMarketDataSnapshotFullRefresh
+                        ProtoOAAccountAuthRes, ProtoOASpotEvent, ProtoOADepthEvent
                     )
                     
                     # Parse message
@@ -376,12 +380,12 @@ class CTraderAdapter(BrokerAdapter):
                             if hasattr(response, 'ctidTraderAccount'):
                                 self._handle_account_auth_response(response)
                             
-                            # Handle position report
-                            elif hasattr(response, 'positions'):
-                                self._handle_position_report(response)
-                            
-                            # Handle market data
+                            # Handle spot event (market data)
                             elif hasattr(response, 'data'):
+                                self._handle_market_data(response)
+                            
+                            # Handle depth event
+                            elif hasattr(response, 'prices'):
                                 self._handle_market_data(response)
                                 
                         except Exception as parse_error:
@@ -425,26 +429,10 @@ class CTraderAdapter(BrokerAdapter):
             self.logger.error(f"Error handling account auth response: {e}")
     
     def _handle_position_report(self, response):
-        """Handle ProtoOAPositionReport message."""
+        """Handle position-related messages (to be implemented)."""
         try:
-            # Update position cache
-            for position in getattr(response, 'positions', []):
-                ticket = position.positionId
-                self._position_cache[ticket] = Position(
-                    ticket=int(ticket),
-                    symbol=position.symbolName,
-                    type=0 if position.tradeSide.name == "BUY" else 1,
-                    volume=float(position.volume),
-                    price_open=float(position.price),
-                    price_current=float(position.price),  # Would need current price from market data
-                    profit=float(position.profit),
-                    swap=float(position.swap),
-                    sl=float(position.stopLoss) if position.stopLoss > 0 else 0.0,
-                    tp=float(position.takeProfit) if position.takeProfit > 0 else 0.0,
-                    time=int(position.openTime),
-                    magic=0,  # cTrader doesn't use magic numbers
-                    comment=position.comment or ""
-                )
+            # This method will be implemented when we identify the correct position message type
+            self.logger.debug("Position report received (not yet fully implemented)")
         except Exception as e:
             self.logger.error(f"Error handling position report: {e}")
     
@@ -568,7 +556,7 @@ class CTraderAdapter(BrokerAdapter):
         try:
             from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOANewOrderSingle
             
-            request = ProtoOANewOrderSingle()
+            request = ProtoOANewOrderReq()
             request.ctidTraderAccountId = int(self.account_id)
             request.symbolName = symbol
             request.volume = volume
@@ -577,7 +565,8 @@ class CTraderAdapter(BrokerAdapter):
             request.orderType = 1  # Market order
             
             # Set trade side
-            request.tradeSide = ProtoOANewOrderSingle.Buy if direction == OrderDirection.BUY else ProtoOANewOrderSingle.Sell
+            # Set trade side - cTrader uses different naming
+            request.tradeSide = 1 if direction == OrderDirection.BUY else 2  # 1=BUY, 2=SELL
             
             # Set SL/TP if provided
             if sl:
@@ -612,9 +601,9 @@ class CTraderAdapter(BrokerAdapter):
             return False
         
         try:
-            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAModifyOrder
+            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAAmendPositionSLTPReq
             
-            request = ProtoOAModifyOrder()
+            request = ProtoOAAmendPositionSLTPReq()
             request.ctidTraderAccountId = int(self.account_id)
             request.orderId = ticket
             
@@ -640,9 +629,9 @@ class CTraderAdapter(BrokerAdapter):
             return False
         
         try:
-            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAOrderCancelRequest
+            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAClosePositionReq
             
-            request = ProtoOAOrderCancelRequest()
+            request = ProtoOAClosePositionReq()
             request.ctidTraderAccountId = int(self.account_id)
             request.orderId = ticket
             

@@ -2610,6 +2610,8 @@ async def api_oauth_callback(account_id: str, request: OAuthCallbackRequest):
     """Handle OAuth callback from cTrader."""
     try:
         from core.ctrader_oauth_manager import handle_oauth_callback
+        from backend.account_manager import AccountManager
+        from core.account_connector import CTraderOAuthConnector, connector_manager
         
         # Construct the full callback URL from individual parameters
         # This matches the TypeScript reference implementation
@@ -2618,11 +2620,66 @@ async def api_oauth_callback(account_id: str, request: OAuthCallbackRequest):
         success, message, token_data = await handle_oauth_callback(callback_url, logger)
         
         if success:
+            # IMPORTANT: After successful OAuth, store tokens and let frontend trigger connection
+            # This prevents duplicate connection attempts and timeout issues
+            try:
+                # Extract account info from OAuth response and update database
+                oauth_account_id = token_data.get('account_id') if token_data else None
+                oauth_server = token_data.get('server') or 'cTrader-Demo'  # Default server
+                
+                # Update database with OAuth account info if available
+                if oauth_account_id:
+                    try:
+                        from backend.db_pool import get_db_connection
+                        with get_db_connection() as conn:
+                            with conn.cursor() as cur:
+                                cur.execute("""
+                                    UPDATE trade_control.accounts 
+                                    SET ctrader_account_id = %s, ctrader_server = %s, updated_at = now()
+                                    WHERE id = %s
+                                """, (oauth_account_id, oauth_server, account_id))
+                                conn.commit()
+                        logger.info(f"Updated account {account_id} with OAuth account_id: {oauth_account_id}, server: {oauth_server}")
+                    except Exception as db_error:
+                        logger.warning(f"Could not update database with OAuth account info: {db_error}")
+                
+                # Store OAuth tokens in database (already done by handle_oauth_callback)
+                # Now create connector but DON'T connect immediately - let frontend trigger it
+                oauth_connector = CTraderOAuthConnector(
+                    account_id=account_id,
+                    ctrader_account_id=oauth_account_id,
+                    access_token=token_data.get('access_token') if token_data else None,
+                    refresh_token=token_data.get('refresh_token') if token_data else None,
+                    token_expires_at=token_data.get('expires_in') if token_data else None,
+                    server=oauth_server,
+                    logger=logger
+                )
+                
+                # Add the connector to the manager (but don't connect yet)
+                connector_manager.add_connector(oauth_connector)
+                logger.info(f"✅ OAuth completed for account {account_id}. Tokens stored, ready for connection.")
+                
+                # Use account_manager to setup the account (but it won't connect if we just stored tokens)
+                account_manager = AccountManager()
+                setup_result = account_manager.connect_account_for_manual_trading(account_id, None)
+                
+                if setup_result and setup_result.get('ok'):
+                    logger.info(f"✅ AccountManager setup completed for account {account_id}")
+                else:
+                    logger.info(f"AccountManager setup result for {account_id}: {setup_result}")
+                
+                oauth_message = f"{message} OAuth tokens stored successfully. The account will be available for connection."
+                    
+            except Exception as conn_error:
+                logger.error(f"Error setting up account after OAuth for {account_id}: {conn_error}")
+                oauth_message = f"{message} OAuth completed but account setup failed. Please try connecting manually from the accounts page."
+            
             return {
                 "ok": True,
-                "message": message,
+                "message": oauth_message,
                 "account_id": account_id,
-                "expires_in": token_data.get('expires_in') if token_data else None
+                "expires_in": token_data.get('expires_in') if token_data else None,
+                "tokens_stored": True  # Indicate that tokens are stored and ready for connection
             }
         else:
             raise HTTPException(status_code=400, detail=message)
@@ -2660,10 +2717,15 @@ async def api_get_oauth_status(account_id: str, user=Depends(authenticate)):
         # Calculate time until expiration
         time_until_expiry = None
         if token_expires_at and not is_expired:
-            from datetime import datetime
-            now = datetime.now()
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc)
             if isinstance(token_expires_at, str):
                 token_expires_at = datetime.fromisoformat(token_expires_at.replace('Z', '+00:00'))
+            
+            # Ensure token_expires_at is timezone-aware if it's naive
+            if hasattr(token_expires_at, 'tzinfo') and token_expires_at.tzinfo is None:
+                token_expires_at = token_expires_at.replace(tzinfo=timezone.utc)
+            
             time_until_expiry = int((token_expires_at - now).total_seconds())
         
         return {

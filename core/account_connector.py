@@ -11,6 +11,52 @@ from abc import ABC, abstractmethod
 from core.broker_adapter import BrokerAdapter
 from core.mt5_adapter import MT5Adapter
 from core.ctrader_adapter import CTraderAdapter
+from backend.db_pool import get_db_connection
+
+
+def load_oauth_tokens_from_db(account_id: str) -> Optional[Dict[str, Any]]:
+    """
+    Load OAuth tokens from database for an account.
+    
+    Args:
+        account_id: The account ID to load tokens for
+        
+    Returns:
+        Dictionary containing tokens or None if not found
+    """
+    try:
+        from backend.db_pool import get_db_connection
+        from psycopg2.extras import RealDictCursor
+        
+        with get_db_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""
+                    SELECT 
+                        ctrader_access_token,
+                        ctrader_refresh_token,
+                        ctrader_token_expires_at,
+                        ctrader_account_id,
+                        ctrader_server
+                    FROM trade_control.accounts 
+                    WHERE id = %s
+                """, (account_id,))
+                row = cur.fetchone()
+                
+                if row and row['ctrader_access_token']:
+                    return {
+                        'access_token': row['ctrader_access_token'],
+                        'refresh_token': row['ctrader_refresh_token'],
+                        'token_expires_at': row['ctrader_token_expires_at'],
+                        'ctrader_account_id': row['ctrader_account_id'] or account_id,  # Use OAuth account_id or fallback to database account_id
+                        'server': row['ctrader_server'] or 'cTrader-Demo'  # Use OAuth server or default
+                    }
+                else:
+                    return None
+    except Exception as e:
+        # Log error but don't fail - connector can work without OAuth tokens
+        logger = logging.getLogger(__name__)
+        logger.debug(f"Could not load OAuth tokens for account {account_id}: {e}")
+        return None
 
 
 class AccountConnector(ABC):
@@ -100,7 +146,7 @@ class MT5Connector(AccountConnector):
 
 
 class CTraderConnector(AccountConnector):
-    """cTrader account connector for manual trading."""
+    """cTrader account connector for manual trading (password-based authentication)."""
     
     def __init__(self, account_id: str, ctrader_account_id: str, password: str, server: str):
         credentials = {
@@ -136,6 +182,79 @@ class CTraderConnector(AccountConnector):
                     
             except Exception as e:
                 self.logger.error(f"Error connecting to cTrader account {self.account_id}: {e}")
+                self.broker_adapter = None
+                self.is_connected = False
+                return False
+
+
+class CTraderOAuthConnector(AccountConnector):
+    """cTrader account connector for manual trading (OAuth-based authentication)."""
+    
+    def __init__(self, account_id: str, ctrader_account_id: Optional[str] = None, 
+                 access_token: Optional[str] = None, refresh_token: Optional[str] = None, 
+                 token_expires_at = None, server: Optional[str] = None, 
+                 logger: Optional[logging.Logger] = None, **kwargs):
+        
+        # If no OAuth tokens provided, try loading from database
+        if 'oauth_access_token' not in kwargs:
+            tokens = load_oauth_tokens_from_db(account_id)
+            if tokens:
+                kwargs['oauth_access_token'] = tokens['access_token']
+                kwargs['oauth_refresh_token'] = tokens['refresh_token']
+        
+        # Use provided tokens or fallback to database
+        if not access_token and 'oauth_access_token' in kwargs:
+            access_token = kwargs['oauth_access_token']
+        if not refresh_token and 'oauth_refresh_token' in kwargs:
+            refresh_token = kwargs['oauth_refresh_token']
+        if not ctrader_account_id and 'ctrader_account_id' in kwargs:
+            ctrader_account_id = kwargs['ctrader_account_id']
+        if not server and 'server' in kwargs:
+            server = kwargs['server']
+            
+        # Use provided logger or create default
+        if logger is None:
+            logger = logging.getLogger(f"CTraderOAuthConnector-{account_id}")
+        
+        credentials = {
+            'ctrader_account_id': ctrader_account_id,
+            'access_token': access_token,
+            'refresh_token': refresh_token,
+            'token_expires_at': token_expires_at,
+            'server': server
+        }
+        super().__init__(account_id, 'ctrader_oauth', credentials)
+        self.logger = logger
+    
+    def connect(self) -> bool:
+        """Connect to cTrader broker using OAuth tokens."""
+        with self._connection_lock:
+            try:
+                self.logger.info(f"Connecting to cTrader OAuth account {self.account_id}")
+                
+                # Create cTrader adapter with OAuth tokens passed to constructor
+                self.broker_adapter = CTraderAdapter(
+                    account_id=self.credentials['ctrader_account_id'],
+                    password="",  # Not used for OAuth
+                    server=self.credentials['server'],
+                    logger=self.logger,
+                    access_token=self.credentials['access_token'],
+                    refresh_token=self.credentials['refresh_token'],
+                    token_expires_at=self.credentials['token_expires_at']
+                )
+                
+                # Connect to cTrader using OAuth tokens
+                if self.broker_adapter.connect():
+                    self.is_connected = True
+                    self.logger.info(f"Successfully connected to cTrader OAuth account {self.account_id}")
+                    return True
+                else:
+                    self.logger.error(f"Failed to connect to cTrader OAuth account {self.account_id}")
+                    self.broker_adapter = None
+                    return False
+                    
+            except Exception as e:
+                self.logger.error(f"Error connecting to cTrader OAuth account {self.account_id}: {e}")
                 self.broker_adapter = None
                 self.is_connected = False
                 return False

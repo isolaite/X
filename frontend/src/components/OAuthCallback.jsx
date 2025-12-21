@@ -52,7 +52,7 @@ const OAuthCallback = () => {
       // Exchange code for tokens
       const response = await api.handleOAuthCallback(accountId, code, state, redirectUri);
 
-      if (response.success) {
+      if (response.ok) {
         setStatus('success');
         setMessage('Authorization successful! Redirecting...');
         
@@ -65,7 +65,7 @@ const OAuthCallback = () => {
           navigate('/');
         }, 2000);
       } else {
-        throw new Error(response.message || 'Failed to complete authorization');
+        throw new Error(response.message || response.detail || 'Failed to complete authorization');
       }
 
     } catch (err) {

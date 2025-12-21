@@ -9,7 +9,7 @@ from fastapi import HTTPException, Depends
 from psycopg2.extras import RealDictCursor
 
 from backend.db_pool import get_db_connection
-from core.account_connector import connector_manager, MT5Connector, CTraderConnector
+from core.account_connector import connector_manager, MT5Connector, CTraderConnector, CTraderOAuthConnector
 
 
 logger = logging.getLogger("AccountManager")
@@ -36,6 +36,7 @@ class AccountManager:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     cur.execute("""
                         SELECT broker_type, ctrader_account_id, ctrader_password, ctrader_server,
+                               ctrader_access_token, ctrader_refresh_token, ctrader_token_expires_at,
                                mt5_login, mt5_password, mt5_server, mt5_path
                         FROM trade_control.accounts
                         WHERE id = %s
@@ -59,15 +60,85 @@ class AccountManager:
                     path=acc_data['mt5_path']
                 )
             elif acc_data['broker_type'] == 'ctrader':
-                if not acc_data['ctrader_account_id'] or not acc_data['ctrader_password']:
-                    raise HTTPException(status_code=400, detail="cTrader credentials not configured")
+                if not acc_data['ctrader_account_id']:
+                    raise HTTPException(status_code=400, detail="cTrader account ID not configured")
                 
-                connector = CTraderConnector(
-                    account_id=account_id,
-                    ctrader_account_id=acc_data['ctrader_account_id'],
-                    password=acc_data['ctrader_password'],
-                    server=acc_data['ctrader_server'] or 'cTrader-Demo'
-                )
+                # Check if OAuth tokens are available (preferred for OAuth accounts)
+                if acc_data['ctrader_access_token']:
+                    # Use OAuth-based connection with proper token validation
+                    try:
+                        from core.ctrader_oauth_manager import get_oauth_manager
+                        
+                        # Get OAuth manager and ensure we have valid tokens
+                        oauth_manager = get_oauth_manager(self.logger)
+                        
+                        # Validate and refresh tokens if needed (async call)
+                        # Note: In sync context, we check expiration manually
+                        import asyncio
+                        try:
+                            # Try to get valid access token (may refresh if expired)
+                            loop = asyncio.get_event_loop()
+                            if loop.is_running():
+                                # We're in an async context, use the token as-is for now
+                                # The connector will handle validation on connect
+                                valid_token = acc_data['ctrader_access_token']
+                                self.logger.info(f"Using stored OAuth token for account {account_id}")
+                            else:
+                                # We're in a sync context, validate token
+                                valid_token = loop.run_until_complete(
+                                    oauth_manager.ensure_valid_access_token(account_id)
+                                )
+                                if valid_token:
+                                    self.logger.info(f"OAuth token validated/refreshed for account {account_id}")
+                        except RuntimeError:
+                            # No event loop, create one for token validation
+                            valid_token = asyncio.run(
+                                oauth_manager.ensure_valid_access_token(account_id)
+                            )
+                            if valid_token:
+                                self.logger.info(f"OAuth token validated/refreshed for account {account_id}")
+                        
+                        # If token validation failed, fall back to stored token
+                        if not valid_token:
+                            valid_token = acc_data['ctrader_access_token']
+                            self.logger.warning(f"Token validation failed, using stored token for account {account_id}")
+                        
+                        if not valid_token:
+                            raise HTTPException(status_code=400, detail="No valid OAuth access token found - please re-authenticate")
+                        
+                        # Create OAuth-enabled connector - it will load additional tokens from DB if needed
+                        connector = CTraderOAuthConnector(
+                            account_id=account_id,
+                            ctrader_account_id=acc_data['ctrader_account_id'],
+                            access_token=valid_token,
+                            refresh_token=acc_data['ctrader_refresh_token'],
+                            token_expires_at=acc_data['ctrader_token_expires_at'],
+                            server=acc_data['ctrader_server'] or 'cTrader-Demo',
+                            logger=self.logger
+                        )
+                        
+                    except ImportError:
+                        # Fallback if OAuth manager not available
+                        self.logger.warning(f"OAuth manager not available, using stored token for account {account_id}")
+                        connector = CTraderOAuthConnector(
+                            account_id=account_id,
+                            ctrader_account_id=acc_data['ctrader_account_id'],
+                            access_token=acc_data['ctrader_access_token'],
+                            refresh_token=acc_data['ctrader_refresh_token'],
+                            token_expires_at=acc_data['ctrader_token_expires_at'],
+                            server=acc_data['ctrader_server'] or 'cTrader-Demo',
+                            logger=self.logger
+                        )
+                elif acc_data['ctrader_password']:
+                    # Fallback to password-based connection (for non-OAuth accounts)
+                    connector = CTraderConnector(
+                        account_id=account_id,
+                        ctrader_account_id=acc_data['ctrader_account_id'],
+                        password=acc_data['ctrader_password'],
+                        server=acc_data['ctrader_server'] or 'cTrader-Demo'
+                    )
+                else:
+                    raise HTTPException(status_code=400, detail="cTrader account requires OAuth authentication or password")
             else:
                 raise HTTPException(status_code=400, detail=f"Unknown broker type: {acc_data['broker_type']}")
             

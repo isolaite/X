@@ -6,7 +6,7 @@ import logging
 import os
 import json
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any, Tuple
 import asyncio
 import aiohttp
@@ -134,14 +134,20 @@ class CTraderOAuthManager:
                     if response.status == 200:
                         token_data = await response.json()
                         
+                        # Extract account information from token response
+                        # cTrader OAuth response typically includes account info
+                        account_id = token_data.get('account_id') or token_data.get('tradingAccountId') or token_data.get('accountNumber')
+                        server = token_data.get('server') or token_data.get('tradingServer') or 'cTrader-Demo'
+                        
                         # Add metadata
                         token_data.update({
                             'account_id': account_id,
+                            'server': server,
                             'obtained_at': datetime.now().isoformat(),
                             'redirect_uri': redirect_uri
                         })
                         
-                        self.logger.info(f"Successfully exchanged code for tokens for account {account_id}")
+                        self.logger.info(f"Successfully exchanged code for tokens for account {account_id} on server {server}")
                         return token_data
                     else:
                         error_text = await response.text()
@@ -249,7 +255,7 @@ class CTraderOAuthManager:
         with conn.cursor() as cur:
             # Calculate token expiration
             expires_in = token_data.get('expires_in', 3600)
-            expires_at = datetime.now() + timedelta(seconds=expires_in)
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
             
             # Update account with OAuth data
             sql = """
@@ -260,6 +266,8 @@ class CTraderOAuthManager:
                 ctrader_token_expires_at = %s,
                 ctrader_oauth_code = %s,
                 ctrader_oauth_redirect_uri = %s,
+                ctrader_account_id = COALESCE(%s, ctrader_account_id),
+                ctrader_server = COALESCE(%s, ctrader_server),
                 updated_at = now()
             WHERE id = %s
             """
@@ -270,6 +278,8 @@ class CTraderOAuthManager:
                 expires_at,
                 token_data.get('oauth_code'),
                 token_data.get('redirect_uri'),
+                token_data.get('account_id'),  # Store OAuth account_id if available
+                token_data.get('server'),      # Store server if available
                 account_id
             )
             
@@ -361,10 +371,18 @@ class CTraderOAuthManager:
         if not token_expires_at:
             return True
         
+        # Ensure both datetimes are timezone-aware for comparison
         buffer_time = timedelta(minutes=buffer_minutes)
+        
+        # Make token_expires_at timezone-aware if it's naive
+        if token_expires_at.tzinfo is None:
+            token_expires_at = token_expires_at.replace(tzinfo=timezone.utc)
+        
         expiry_with_buffer = token_expires_at - buffer_time
         
-        return datetime.now() >= expiry_with_buffer
+        # Use timezone-aware datetime for comparison
+        current_time = datetime.now(timezone.utc)
+        return current_time >= expiry_with_buffer
     
     async def ensure_valid_access_token(
         self, 
@@ -504,6 +522,12 @@ class CTraderOAuthManager:
             
             # Store tokens in database
             token_data['oauth_code'] = authorization_code
+            
+            # Ensure we have account info - use the state parameter (account_id) if not in response
+            if not token_data.get('account_id'):
+                token_data['account_id'] = account_id
+            if not token_data.get('server'):
+                token_data['server'] = 'cTrader-Demo'  # Default server
             
             if db_connection is not None:
                 # Use provided connection
