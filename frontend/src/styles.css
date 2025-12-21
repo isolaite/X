@@ -2301,6 +2301,19 @@ body:has(.messages-popup-backdrop) .chart-overlay-controls {
   box-shadow: 0 0 2px rgba(0, 0, 0, 0.3);
 }
 
+/* Strategy Indicator (Black Dot) - Same styling as scheduled-action-indicator */
+.strategy-indicator {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  background: #000000;
+  border-radius: 50%;
+  z-index: 1;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.3);
+}
+
 .message-tab.active::after {
   content: '';
   position: absolute;
@@ -2391,9 +2404,6 @@ body:has(.chart-wrapper.fullscreen) .messages-popup-backdrop {
 
 .messages-popup-overlay.allow-trade-page-interaction .messages-popup {
   pointer-events: auto;
-}
-  filter: none !important;
-  -webkit-backdrop-filter: none !important;
 }
 
 /* Allow clicks through overlay to elements below, except the popup itself */

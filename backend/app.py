@@ -2487,7 +2487,8 @@ def api_schedule_action(account_id: str, request: dict, user=Depends(authenticat
     # Add other valid actions here as they are implemented in scheduled_action_executor.py
     valid_actions = ['close_sells', 'close_buys', 'close_all', 'buy', 'sell', 
                      'hedge', 'quick_recovery', 'hedged_pause', 'ultimate_hedge', 
-                     'alert', 'stop_alert', 'modify_sl_tp', 'trade_alert', 'equity_alert', 'close_trade']
+                     'alert', 'stop_alert', 'modify_sl_tp', 'trade_alert', 'equity_alert', 'close_trade',
+                     'check_alerts']  # Add check_alerts to valid actions
     
     if action_type not in valid_actions:
         raise HTTPException(status_code=400, detail=f"Invalid action type. Must be one of: {valid_actions}")
@@ -2566,6 +2567,180 @@ def api_save_account_user_setting(account_id: str, request: dict, user=Depends(a
         raise HTTPException(status_code=500, detail=f"Error saving user setting: {e}")
 
 
+# ---------- cTrader OAuth Endpoints ----------
+
+class OAuthCallbackRequest(BaseModel):
+    code: str
+    state: str
+    callback_url: str
+
+
+@app.get("/api/accounts/{account_id}/oauth/authorize-url")
+def api_get_oauth_authorize_url(account_id: str, redirect_uri: Optional[str] = None, user=Depends(authenticate)):
+    """Get OAuth authorization URL for cTrader account."""
+    try:
+        from core.ctrader_oauth_manager import get_oauth_manager
+        
+        oauth_manager = get_oauth_manager(logger)
+        
+        # Use provided redirect_uri or default
+        if not redirect_uri:
+            redirect_uri = os.getenv("CTRADER_REDIRECT_URI", "http://localhost:3000/ctrader-callback")
+        
+        # Generate authorization URL
+        auth_url = oauth_manager.generate_authorization_url(
+            account_id=account_id,
+            redirect_uri=redirect_uri,
+            scope="trading"
+        )
+        
+        return {
+            "ok": True,
+            "authorization_url": auth_url,
+            "redirect_uri": redirect_uri,
+            "message": "Visit the authorization URL to authorize your cTrader account"
+        }
+    except Exception as e:
+        logger.error(f"Error generating OAuth authorization URL for account {account_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate authorization URL: {e}")
+
+
+@app.post("/api/accounts/{account_id}/oauth/callback")
+async def api_oauth_callback(account_id: str, request: OAuthCallbackRequest):
+    """Handle OAuth callback from cTrader."""
+    try:
+        from core.ctrader_oauth_manager import handle_oauth_callback
+        
+        # Construct the full callback URL from individual parameters
+        # This matches the TypeScript reference implementation
+        callback_url = f"{request.callback_url}?code={request.code}&state={request.state}"
+        
+        success, message, token_data = await handle_oauth_callback(callback_url, logger)
+        
+        if success:
+            return {
+                "ok": True,
+                "message": message,
+                "account_id": account_id,
+                "expires_in": token_data.get('expires_in') if token_data else None
+            }
+        else:
+            raise HTTPException(status_code=400, detail=message)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error handling OAuth callback for account {account_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"OAuth callback failed: {e}")
+
+
+@app.get("/api/accounts/{account_id}/oauth/status")
+async def api_get_oauth_status(account_id: str, user=Depends(authenticate)):
+    """Get OAuth status for cTrader account."""
+    try:
+        from core.ctrader_oauth_manager import get_oauth_manager
+        from backend.db_pool import get_db_connection
+        from psycopg2.extras import RealDictCursor
+        
+        oauth_manager = get_oauth_manager(logger)
+        
+        # Get tokens from database (this is an async method)
+        token_data = await oauth_manager.get_tokens_from_database(account_id)
+        
+        if not token_data:
+            return {
+                "ok": True,
+                "authorized": False,
+                "message": "No OAuth tokens found for this account"
+            }
+        
+        # Check if token is expired
+        token_expires_at = token_data.get('token_expires_at')
+        is_expired = oauth_manager.is_token_expired(token_expires_at) if token_expires_at else True
+        
+        # Calculate time until expiration
+        time_until_expiry = None
+        if token_expires_at and not is_expired:
+            from datetime import datetime
+            now = datetime.now()
+            if isinstance(token_expires_at, str):
+                token_expires_at = datetime.fromisoformat(token_expires_at.replace('Z', '+00:00'))
+            time_until_expiry = int((token_expires_at - now).total_seconds())
+        
+        return {
+            "ok": True,
+            "authorized": True,
+            "token_expires_at": token_expires_at.isoformat() if token_expires_at else None,
+            "is_expired": is_expired,
+            "time_until_expiry_seconds": time_until_expiry,
+            "has_refresh_token": bool(token_data.get('refresh_token'))
+        }
+    except Exception as e:
+        logger.error(f"Error getting OAuth status for account {account_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to get OAuth status: {e}")
+
+
+@app.post("/api/accounts/{account_id}/oauth/refresh")
+async def api_oauth_refresh_tokens(account_id: str, user=Depends(authenticate)):
+    """Refresh OAuth access tokens for cTrader account."""
+    try:
+        from core.ctrader_oauth_manager import get_oauth_manager
+        
+        oauth_manager = get_oauth_manager(logger)
+        
+        # Ensure we have a valid access token (will refresh if needed)
+        access_token = await oauth_manager.ensure_valid_access_token(account_id)
+        
+        if access_token:
+            return {
+                "ok": True,
+                "message": "Access token refreshed successfully",
+                "account_id": account_id
+            }
+        else:
+            raise HTTPException(status_code=400, detail="Failed to refresh access token. Please re-authorize your account.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error refreshing OAuth tokens for account {account_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Token refresh failed: {e}")
+
+
+@app.delete("/api/accounts/{account_id}/oauth/disconnect")
+def api_oauth_disconnect(account_id: str, user=Depends(authenticate)):
+    """Disconnect OAuth tokens for cTrader account."""
+    try:
+        from backend.db_pool import get_db_connection
+        
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                # Clear OAuth tokens from database
+                cur.execute("""
+                    UPDATE trade_control.accounts 
+                    SET 
+                        ctrader_access_token = NULL,
+                        ctrader_refresh_token = NULL,
+                        ctrader_token_expires_at = NULL,
+                        ctrader_oauth_code = NULL,
+                        ctrader_oauth_redirect_uri = NULL,
+                        updated_at = now()
+                    WHERE id = %s
+                """, (account_id,))
+                
+                if cur.rowcount == 0:
+                    raise HTTPException(status_code=404, detail="Account not found")
+        
+        return {
+            "ok": True,
+            "message": "OAuth tokens cleared successfully",
+            "account_id": account_id
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error disconnecting OAuth for account {account_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to disconnect OAuth: {e}")
+
+
 @app.post("/api/accounts/{account_id}/buy")
 def api_buy(account_id: str, user=Depends(authenticate)):
     """Place a buy order. Works with or without bot running."""
@@ -2630,6 +2805,118 @@ def api_sell(account_id: str, user=Depends(authenticate)):
     return {"ok": True, "ticket": result.ticket if result else None}
 
 
+@app.post("/api/trade_alert")
+def api_trade_alert(request: dict, user=Depends(authenticate)):
+    """Set a trade alert for equity or price conditions."""
+    from backend.trading_actions.alert_actions import set_alert
+    
+    account_id = request.get('account_id')
+    if not account_id:
+        raise HTTPException(status_code=400, detail="account_id is required")
+    
+    # Get broker for the account
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    symbol = request.get('symbol', 'XAUUSD')
+    alert_type = request.get('alert_type', 'equity')
+    condition_type = request.get('condition_type', 'above')
+    threshold_value = request.get('threshold_value', 0.0)
+    message = request.get('message')
+    
+    result = set_alert(
+        account_id=account_id,
+        broker=broker,
+        symbol=symbol,
+        alert_type=alert_type,
+        condition_type=condition_type,
+        threshold_value=threshold_value,
+        message=message
+    )
+    
+    if result['success']:
+        return {"ok": True, "alert_id": result.get('alert_id'), "message": result['message']}
+    else:
+        raise HTTPException(status_code=400, detail=result['error'])
+
+
+@app.post("/api/equity_alert")
+def api_equity_alert(request: dict, user=Depends(authenticate)):
+    """Set an equity alert (convenience endpoint)."""
+    from backend.trading_actions.alert_actions import set_alert
+    
+    account_id = request.get('account_id')
+    if not account_id:
+        raise HTTPException(status_code=400, detail="account_id is required")
+    
+    # Get broker for the account
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    condition_type = request.get('condition_type', 'above')
+    threshold_value = request.get('threshold_value', 0.0)
+    message = request.get('message')
+    
+    result = set_alert(
+        account_id=account_id,
+        broker=broker,
+        symbol=None,  # No symbol needed for equity alerts
+        alert_type='equity',
+        condition_type=condition_type,
+        threshold_value=threshold_value,
+        message=message
+    )
+    
+    if result['success']:
+        return {"ok": True, "alert_id": result.get('alert_id'), "message": result['message']}
+    else:
+        raise HTTPException(status_code=400, detail=result['error'])
+
+
+@app.get("/api/accounts/{account_id}/alerts")
+def api_get_alerts(account_id: str, user=Depends(authenticate)):
+    """Get all active alerts for an account."""
+    from backend.alerts_db import AlertsDB
+    
+    alerts = AlertsDB.get_active_alerts(account_id)
+    return {"ok": True, "alerts": alerts}
+
+
+@app.get("/api/accounts/{account_id}/notifications")
+def api_get_notifications(account_id: str, user=Depends(authenticate)):
+    """Get unread notifications for an account."""
+    from backend.alerts_db import AlertsDB
+    
+    notifications = AlertsDB.get_unread_notifications(account_id)
+    return {"ok": True, "notifications": notifications}
+
+
+@app.post("/api/notifications/{notification_id}/read")
+def api_mark_notification_read(notification_id: int, user=Depends(authenticate)):
+    """Mark a notification as read."""
+    from backend.alerts_db import AlertsDB
+    
+    success = AlertsDB.mark_notification_read(notification_id)
+    if success:
+        return {"ok": True, "message": "Notification marked as read"}
+    else:
+        raise HTTPException(status_code=404, detail="Notification not found")
+
+
+@app.delete("/api/alerts/{alert_id}")
+def api_delete_alert(alert_id: int, account_id: str, user=Depends(authenticate)):
+    """Delete an alert."""
+    from backend.alerts_db import AlertsDB
+    
+    success = AlertsDB.delete_alert(alert_id, account_id)
+    if success:
+        return {"ok": True, "message": "Alert deleted"}
+    else:
+        raise HTTPException(status_code=404, detail="Alert not found")
+
+
 @app.post("/api/accounts/{account_id}/quick_recovery")
 def api_quick_recovery(account_id: str, user=Depends(authenticate)):
     """Trigger quick recovery."""
@@ -2639,6 +2926,34 @@ def api_quick_recovery(account_id: str, user=Depends(authenticate)):
     if hasattr(bot, 'trigger_quick_recovery'):
         bot.trigger_quick_recovery()
     return {"ok": True, "message": "Quick recovery triggered"}
+
+
+@app.post("/api/stop_alert")
+def api_stop_alert(request: dict, user=Depends(authenticate)):
+    """Stop/disable alerts."""
+    from backend.trading_actions.alert_actions import stop_alert
+    
+    account_id = request.get('account_id')
+    if not account_id:
+        raise HTTPException(status_code=400, detail="account_id is required")
+    
+    # Get broker for the account
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    symbol = request.get('symbol')
+    
+    result = stop_alert(
+        account_id=account_id,
+        broker=broker,
+        symbol=symbol
+    )
+    
+    if result['success']:
+        return {"ok": True, "message": result['message']}
+    else:
+        raise HTTPException(status_code=400, detail=result['error'])
 
 
 @app.post("/api/accounts/{account_id}/ignore_recovery")

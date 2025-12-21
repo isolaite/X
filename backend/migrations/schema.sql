@@ -30,6 +30,10 @@ CREATE TABLE trade_control.accounts (
     ctrader_client_id VARCHAR(255),
     ctrader_client_secret VARCHAR(255),
     ctrader_access_token TEXT,
+    ctrader_refresh_token TEXT,
+    ctrader_token_expires_at TIMESTAMPTZ,
+    ctrader_oauth_code TEXT,
+    ctrader_oauth_redirect_uri TEXT,
     
     -- MT5 credentials (for migration/backup)
     mt5_login VARCHAR(50),
@@ -333,6 +337,8 @@ CREATE TABLE bot.logs (
 -- Trade Control indexes
 CREATE INDEX idx_accounts_broker_type ON trade_control.accounts(broker_type);
 CREATE INDEX idx_accounts_trading_enabled ON trade_control.accounts(trading_enabled);
+CREATE INDEX idx_accounts_ctrader_access_token ON trade_control.accounts(ctrader_access_token) WHERE ctrader_access_token IS NOT NULL;
+CREATE INDEX idx_accounts_ctrader_refresh_token ON trade_control.accounts(ctrader_refresh_token) WHERE ctrader_refresh_token IS NOT NULL;
 CREATE INDEX idx_ui_state_account_id ON trade_control.ui_state(account_id);
 CREATE INDEX idx_user_messages_account_id ON trade_control.user_messages(account_id);
 CREATE INDEX idx_user_messages_created_at ON trade_control.user_messages(created_at);

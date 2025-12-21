@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react'
 import { api } from '../api'
+import CTraderOAuth from './CTraderOAuth'
 
 function ConnectAccount({ onConnected, onCancel }) {
-  const [brokerType, setBrokerType] = useState('ctrader')
+  const [brokerType, setBrokerType] = useState('ctrader_oauth')
   const [accountId, setAccountId] = useState('')
   const [name, setName] = useState('')
   
@@ -168,6 +169,26 @@ function ConnectAccount({ onConnected, onCancel }) {
         </div>
       )}
       
+      {brokerType === 'ctrader_oauth' && (
+        <div style={{ 
+          padding: '12px', 
+          background: '#dbeafe', 
+          border: '1px solid #3b82f6', 
+          borderRadius: '8px',
+          marginBottom: '16px',
+          fontSize: '13px'
+        }}>
+          <strong>🚀 cTrader OAuth (Recommended):</strong>
+          <ul style={{ margin: '8px 0 0 20px', padding: 0 }}>
+            <li>Secure OAuth 2.0 authentication flow</li>
+            <li>Always-on trading - no desktop app required</li>
+            <li>Automatic token refresh</li>
+            <li>Direct API connection via cTrader Open API</li>
+            <li>Perfect for bot operation and scheduled actions</li>
+          </ul>
+        </div>
+      )}
+
       {brokerType === 'ctrader' && (
         <div style={{ 
           padding: '12px', 
@@ -222,7 +243,8 @@ function ConnectAccount({ onConnected, onCancel }) {
             onChange={(e) => setBrokerType(e.target.value)}
             style={{ marginTop: '8px' }}
           >
-            <option value="ctrader">cTrader</option>
+            <option value="ctrader_oauth">cTrader (OAuth - Recommended)</option>
+            <option value="ctrader">cTrader (Manual)</option>
             <option value="mt5">MetaTrader 5</option>
           </select>
         </div>
@@ -252,7 +274,40 @@ function ConnectAccount({ onConnected, onCancel }) {
           />
         </div>
 
-        {brokerType === 'ctrader' ? (
+        {brokerType === 'ctrader_oauth' && (
+          <div style={{ marginBottom: '24px' }}>
+            {(!accountId && !name) ? (
+              <div style={{ 
+                padding: '12px', 
+                background: '#fef3c7', 
+                border: '1px solid #f59e0b', 
+                borderRadius: '8px',
+                fontSize: '13px'
+              }}>
+                <strong>⚠️ Please provide an Account ID above to enable OAuth connection</strong>
+                <p style={{ margin: '8px 0 0 0' }}>
+                  Enter an Account ID and Display Name to proceed with OAuth connection.
+                </p>
+              </div>
+            ) : (
+              <CTraderOAuth 
+                accountId={(accountId || name).trim()}
+                onOAuthSuccess={() => {
+                  setSuccess('OAuth connected successfully! You can now complete the account setup.')
+                  // Trigger form submission
+                  if (onConnected) {
+                    onConnected()
+                  }
+                }}
+                onOAuthError={(error) => {
+                  setError(`OAuth Error: ${error.message}`)
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        {brokerType === 'ctrader' && (
           <>
             <div style={{ marginBottom: '16px' }}>
               <label className="input-label">cTrader Account ID</label>
@@ -313,7 +368,9 @@ function ConnectAccount({ onConnected, onCancel }) {
               />
             </div>
           </>
-        ) : (
+        )}
+
+        {brokerType === 'mt5' && (
           <>
             <div style={{ marginBottom: '16px' }}>
               <label className="input-label">MT5 Login</label>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
+import { BrowserRouter as Router, Routes, Route, useNavigate } from 'react-router-dom'
 import { api, setAuth } from './api'
 import Login from './components/Login'
 import Accounts from './components/Accounts'
@@ -20,9 +21,23 @@ import Alerts from './components/Alerts'
 import AIMessageTop from './components/AIMessageTop'
 import TradingNews from './components/TradingNews'
 import PriceTicker from './components/PriceTicker'
+import OAuthCallback from './components/OAuthCallback'
 import { initNewsManager, cleanupNewsManager } from './services/newsManager'
 
+// Main App component with routing
 function App() {
+  return (
+    <Router>
+      <Routes>
+        <Route path="/ctrader-callback" element={<OAuthCallback />} />
+        <Route path="/*" element={<MainApp />} />
+      </Routes>
+    </Router>
+  )
+}
+
+// Main application component (original App logic)
+function MainApp() {
   // Check for saved credentials immediately (before first render)
   const [authed, setAuthed] = useState(() => {
     const savedAuth = localStorage.getItem('auth_credentials')

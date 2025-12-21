@@ -2132,15 +2132,21 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
           {showActionsPopup && (
             <div className="actions-popup" onClick={(e) => e.stopPropagation()}>
               <div className="actions-popup-row">
-                <button className="action-popup-btn" onClick={async () => {
-                  try {
-                    console.log('Hedge clicked')
-                    setShowActionsPopup(false)
-                  } catch (error) {
-                    console.error('Hedge error:', error)
-                  }
-                }}>
+                <button 
+                  className={`action-popup-btn ${hedgeMode ? 'active' : ''}`}
+                  onClick={async () => {
+                    try {
+                      // Implement hedge functionality
+                      console.log('Hedge clicked')
+                      setHedgeMode(!hedgeMode)
+                      setShowActionsPopup(false)
+                    } catch (error) {
+                      console.error('Hedge error:', error)
+                    }
+                  }}
+                >
                   Hedge
+                  {hedgeMode && <span className="strategy-indicator"></span>}
                 </button>
                 <button className="action-popup-btn" onClick={async () => {
                   try {
@@ -2156,51 +2162,73 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
               </div>
               <div className="actions-popup-row">
                 <button 
-                  className={`action-popup-btn ${scheduledActions.has('hedged_pause') ? 'has-scheduled' : ''}`}
+                  className={`action-popup-btn ${hedgedPauseMode ? 'active' : ''} ${scheduledActions.has('hedged_pause') ? 'has-scheduled' : ''}`}
                   onClick={async () => {
                     await handleAction('hedged_pause', async () => {
                       await api.hedgePause({ account_id: accountId })
+                      // Implement mutual exclusivity for hedge strategies
+                      if (!hedgedPauseMode) {
+                        setHedgeMode(false)
+                        setUltimateHedgeMode(false)
+                      }
+                      setHedgedPauseMode(!hedgedPauseMode)
                     })
                     setShowActionsPopup(false)
                   }}
                 >
                   Hedged Pause
-                  {scheduledActions.has('hedged_pause') && <span className="scheduled-action-indicator"></span>}
+                  {(hedgedPauseMode || scheduledActions.has('hedged_pause')) && <span className="strategy-indicator"></span>}
                 </button>
                 <button 
-                  className={`action-popup-btn ${scheduledActions.has('ultimate_hedge') ? 'has-scheduled' : ''}`}
+                  className={`action-popup-btn ${ultimateHedgeMode ? 'active' : ''} ${scheduledActions.has('ultimate_hedge') ? 'has-scheduled' : ''}`}
                   onClick={async () => {
                     await handleAction('ultimate_hedge', async () => {
                       console.log('Ultimate Hedge clicked')
+                      // Implement mutual exclusivity for hedge strategies
+                      if (!ultimateHedgeMode) {
+                        setHedgeMode(false)
+                        setHedgedPauseMode(false)
+                      }
+                      setUltimateHedgeMode(!ultimateHedgeMode)
                     })
                     setShowActionsPopup(false)
                   }}
                 >
                   Ultimate Hedge
-                  {scheduledActions.has('ultimate_hedge') && <span className="scheduled-action-indicator"></span>}
+                  {(ultimateHedgeMode || scheduledActions.has('ultimate_hedge')) && <span className="strategy-indicator"></span>}
                 </button>
               </div>
               <div className="actions-popup-row">
-                <button className="action-popup-btn" onClick={async () => {
-                  try {
-                    console.log('Auto Hedge clicked')
-                    setShowActionsPopup(false)
-                  } catch (error) {
-                    console.error('Auto hedge error:', error)
-                  }
-                }}>
+                <button 
+                  className={`action-popup-btn ${autoHedgeMode ? 'active' : ''}`}
+                  onClick={async () => {
+                    try {
+                      console.log('Auto Hedge clicked')
+                      setAutoHedgeMode(!autoHedgeMode)
+                      setShowActionsPopup(false)
+                    } catch (error) {
+                      console.error('Auto hedge error:', error)
+                    }
+                  }}
+                >
                   Auto Hedge
+                  {autoHedgeMode && <span className="strategy-indicator"></span>}
                 </button>
-                <button className="action-popup-btn" onClick={async () => {
-                  try {
-                    // Use Step functionality - toggle state
-                    console.log('Use Step clicked')
-                    setShowActionsPopup(false)
-                  } catch (error) {
-                    console.error('Use Step error:', error)
-                  }
-                }}>
+                <button 
+                  className={`action-popup-btn ${useStepMode ? 'active' : ''}`}
+                  onClick={async () => {
+                    try {
+                      // Use Step functionality - toggle state
+                      console.log('Use Step clicked')
+                      setUseStepMode(!useStepMode)
+                      setShowActionsPopup(false)
+                    } catch (error) {
+                      console.error('Use Step error:', error)
+                    }
+                  }}
+                >
                   Use Step
+                  {useStepMode && <span className="strategy-indicator"></span>}
                 </button>
               </div>
               <div className="actions-popup-row">
@@ -2218,6 +2246,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                   }}
                 >
                   Silent
+                  {silentMode && <span className="strategy-indicator"></span>}
                 </button>
                 <button 
                   className={`action-popup-btn ${oppMode ? 'active' : ''}`}
@@ -2232,6 +2261,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                   }}
                 >
                   Opp
+                  {oppMode && <span className="strategy-indicator"></span>}
                 </button>
               </div>
               <div className="actions-popup-row">

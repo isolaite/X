@@ -715,6 +715,59 @@ export const api = {
       throw error
     }
   },
+
+  // cTrader OAuth API methods
+  getOAuthAuthorizationUrl: async (accountId, redirectUri) => {
+    try {
+      return await request(`/api/accounts/${encodeURIComponent(accountId)}/oauth/authorize-url?redirect_uri=${encodeURIComponent(redirectUri)}`)
+    } catch (error) {
+      console.error("Get OAuth authorization URL error:", error)
+      throw error
+    }
+  },
+
+  handleOAuthCallback: async (accountId, code, state, redirectUri) => {
+    try {
+      return await unauthenticatedRequest(`/api/accounts/${encodeURIComponent(accountId)}/oauth/callback`, {
+        method: "POST",
+        body: JSON.stringify({ code, state, callback_url: redirectUri })
+      })
+    } catch (error) {
+      console.error("Handle OAuth callback error:", error)
+      throw error
+    }
+  },
+
+  getOAuthStatus: async (accountId) => {
+    try {
+      return await request(`/api/accounts/${encodeURIComponent(accountId)}/oauth/status`)
+    } catch (error) {
+      console.error("Get OAuth status error:", error)
+      throw error
+    }
+  },
+
+  refreshOAuthToken: async (accountId) => {
+    try {
+      return await request(`/api/accounts/${encodeURIComponent(accountId)}/oauth/refresh`, {
+        method: "POST"
+      })
+    } catch (error) {
+      console.error("Refresh OAuth token error:", error)
+      throw error
+    }
+  },
+
+  disconnectOAuth: async (accountId) => {
+    try {
+      return await request(`/api/accounts/${encodeURIComponent(accountId)}/oauth/disconnect`, {
+        method: "POST"
+      })
+    } catch (error) {
+      console.error("Disconnect OAuth error:", error)
+      throw error
+    }
+  },
 };
 
 // Legacy exports for backward compatibility
