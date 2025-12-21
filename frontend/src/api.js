@@ -77,11 +77,11 @@ export const api = {
   closeBuys: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_buys`, { method: "POST" }),
   closeSells: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_sells`, { method: "POST" }),
   closeAll: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_all`, { method: "POST" }),
-  modifyPosition: async (id, ticket, sl, tp) => {
+  modifyPosition: async (id, ticket, options = {}) => {
     try {
       return await request(`/api/accounts/${encodeURIComponent(id)}/modify_position/${encodeURIComponent(ticket)}`, {
         method: "POST",
-        body: JSON.stringify({ sl, tp })
+        body: JSON.stringify(options)
       })
     } catch (error) {
       console.error("Modify position error:", error)
@@ -419,21 +419,33 @@ export const api = {
     }
   },
   
+  updateScheduledAction: async (accountId, actionId, newParams = {}) => {
+    try {
+      return await request(`/api/accounts/${accountId}/scheduled_actions/${actionId}`, {
+        method: "POST",
+        body: JSON.stringify(newParams)
+      })
+    } catch (error) {
+      console.error("Update scheduled action error:", error)
+      throw error
+    }
+  },
+
   scheduleAction: async (accountId, actionType, params = {}) => {
     try {
-      return await request(`/api/accounts/${accountId}/schedule_action/${actionType}`, {
+      return await request(`/api/accounts/${accountId}/scheduled_actions`, {
         method: "POST",
-        body: JSON.stringify({ params })
+        body: JSON.stringify({ action_type: actionType, params })
       })
     } catch (error) {
       console.error("Schedule action error:", error)
       throw error
     }
   },
-  
-  cancelScheduledAction: async (accountId, actionType) => {
+
+  cancelScheduledAction: async (accountId, actionId) => {
     try {
-      return await request(`/api/accounts/${accountId}/cancel_scheduled_action/${actionType}`, {
+      return await request(`/api/accounts/${accountId}/cancel_scheduled_action/${actionId}`, {
         method: "POST"
       })
     } catch (error) {
@@ -441,7 +453,19 @@ export const api = {
       throw error
     }
   },
-  
+
+  updateScheduledAction: async (accountId, actionId, params) => {
+    try {
+      return await request(`/api/accounts/${accountId}/scheduled_actions/${actionId}`, {
+        method: "POST",
+        body: JSON.stringify(params)
+      })
+    } catch (error) {
+      console.error("Update scheduled action error:", error)
+      throw error
+    }
+  },
+
   getScheduledActions: async (accountId) => {
     try {
       return await request(`/api/accounts/${accountId}/scheduled_actions`)
@@ -450,7 +474,32 @@ export const api = {
       throw error
     }
   },
-  
+
+  // User settings endpoints
+  getUserSettings: async (accountId) => {
+    try {
+      return await request(`/api/accounts/${accountId}/user_settings`)
+    } catch (error) {
+      console.error("Get user settings error:", error)
+      throw error
+    }
+  },
+
+  saveUserSetting: async (accountId, settingKey, settingValue) => {
+    try {
+      return await request(`/api/accounts/${accountId}/user_settings`, {
+        method: "POST",
+        body: JSON.stringify({
+          setting_key: settingKey,
+          setting_value: settingValue
+        })
+      })
+    } catch (error) {
+      console.error("Save user setting error:", error)
+      throw error
+    }
+  },
+
   // Orders history endpoint
   getOrdersHistory: async (accountId, days = 30) => {
     try {

@@ -1330,16 +1330,22 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                               }
                             }
                             const newTpValue = parseFloat(newTp.toFixed(2))
-                            
+
                             // Update cache immediately so value is visible right away
-                            setLocalSlTpCache(prev => ({
-                              ...prev,
-                              [trade.ticket]: {
-                                ...prev[trade.ticket],
-                                tp: newTpValue
+                            setLocalSlTpCache(prev => {
+                              const updated = {
+                                ...prev,
+                                [trade.ticket]: {
+                                  ...prev[trade.ticket],
+                                  tp: newTpValue
+                                }
                               }
-                            }))
-                            
+                              // Update global cache and notify other components
+                              window.__localSlTpCache = updated
+                              window.dispatchEvent(new CustomEvent('slTpCacheUpdated'))
+                              return updated
+                            })
+
                             // Skip duplicate check for right-clicks so user can keep clicking
                             await handleSlTpEdit(trade, 'tp', newTp.toFixed(2), isTradingLive, true)
                             return false
@@ -1492,14 +1498,20 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                             const newSlValue = parseFloat(newSl.toFixed(2))
                             
                             // Update cache immediately so value is visible right away
-                            setLocalSlTpCache(prev => ({
-                              ...prev,
-                              [trade.ticket]: {
-                                ...prev[trade.ticket],
-                                sl: newSlValue
+                            setLocalSlTpCache(prev => {
+                              const updated = {
+                                ...prev,
+                                [trade.ticket]: {
+                                  ...prev[trade.ticket],
+                                  sl: newSlValue
+                                }
                               }
-                            }))
-                            
+                              // Update global cache and notify other components
+                              window.__localSlTpCache = updated
+                              window.dispatchEvent(new CustomEvent('slTpCacheUpdated'))
+                              return updated
+                            })
+
                             // Skip duplicate check for right-clicks so user can keep clicking
                             await handleSlTpEdit(trade, 'sl', newSl.toFixed(2), isTradingLive, true)
                             return false
@@ -1834,16 +1846,22 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                               }
                             }
                             const newTpValue = parseFloat(newTp.toFixed(2))
-                            
+
                             // Update cache immediately so value is visible right away
-                            setLocalSlTpCache(prev => ({
-                              ...prev,
-                              [trade.ticket]: {
-                                ...prev[trade.ticket],
-                                tp: newTpValue
+                            setLocalSlTpCache(prev => {
+                              const updated = {
+                                ...prev,
+                                [trade.ticket]: {
+                                  ...prev[trade.ticket],
+                                  tp: newTpValue
+                                }
                               }
-                            }))
-                            
+                              // Update global cache and notify other components
+                              window.__localSlTpCache = updated
+                              window.dispatchEvent(new CustomEvent('slTpCacheUpdated'))
+                              return updated
+                            })
+
                             // Skip duplicate check for right-clicks so user can keep clicking
                             await handleSlTpEdit(trade, 'tp', newTp.toFixed(2), isTradingLive, true)
                             return false

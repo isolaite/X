@@ -1,13 +1,252 @@
 LEFT TO FIX
+===========
+
+## COMPLETED FIXES (Current Session - 2025-12-21)
+
+### 1. TP/SL Sync Between Trade Page and Open Trades Popup ✅ FIXED
+**Issue**: When TP/SL was changed via right-click on the trade page (Home.jsx), it didn't update in the open trades popup (Messages.jsx). However, changes in the popup DID sync to the trade page.
+
+**Root Cause**: Home.jsx right-click handlers were updating local state (`localSlTpCache`) but not updating the global cache (`window.__localSlTpCache`) or dispatching the `slTpCacheUpdated` event.
+
+**Fix Applied**:
+- Updated Home.jsx lines 1494-1510 (SL right-click handler)
+- Updated Home.jsx lines 1332-1350 (TP right-click handler #1)
+- Updated Home.jsx lines 1848-1866 (TP right-click handler #2)
+- All handlers now update global cache and dispatch event
+
+**Files Modified**:
+- frontend/src/components/Home.jsx
+
+---
+
+### 2. Market Buy/Sell Verification ✅ VERIFIED WORKING
+**Status**: Market buy and market sell are properly implemented and connected to the broker.
+
+**Implementation Details**:
+- Backend endpoints exist at `/api/accounts/{account_id}/buy` and `/api/accounts/{account_id}/sell` (app.py lines 2456-2517)
+- Both endpoints call `broker.place_order()` which sends orders to the broker (MT5 or cTrader)
+- Frontend calls `api.manualBuy()` and `api.manualSell()` from Messages.jsx
+- Orders include volume, TP, SL, and alert price parameters
+
+**No Action Required**: Feature is working correctly.
+
+---
+
+### 3. Database Migration Created and Applied ✅ COMPLETED
+**Created**: `backend/migrations/add_scheduled_actions_persistence.sql`
+**Applied**: Successfully ran migration on 2025-12-21
+
+**Purpose**: Enable persistence for scheduled actions and user settings across login sessions.
+
+**Tables Added**:
+1. **trade_control.scheduled_actions** - Stores scheduled actions (buy, sell, close_all, hedge, etc.)
+2. **trade_control.user_settings** - Stores user-specific settings per account
+3. **trade_control.strategy_states** - Stores bot strategy states per account
+
+**Helper Functions Added**:
+- `get_user_setting()`, `set_user_setting()` - User setting management
+- `get_strategy_state()`, `set_strategy_state()` - Strategy state management
+
+---
+
+### 4. Scheduled Actions Persistence ✅ COMPLETED
+**Status**: Scheduled actions now persist across server restarts and user logout/login.
+
+**Implementation Details**:
+1. **Database Module Created**: `backend/scheduled_actions_db.py`
+   - `save_scheduled_action()` - Saves action to database
+   - `load_scheduled_actions()` - Loads pending actions from database
+   - `update_scheduled_action_params()` - Updates action parameters
+   - `remove_scheduled_action()` - Marks action as cancelled
+   - `mark_action_executed()` - Marks action as executed or failed
+   - `get_user_id_for_account()` - Helper to get user_id for account
+
+2. **Controller Updated**: `backend/app.py` (TradingController class)
+   - `add_scheduled_action()` - Now saves to database (lines 421-450)
+   - `remove_scheduled_action()` - Now removes from database (lines 452-468)
+   - `update_scheduled_action()` - Now updates database (lines 470-495)
+   - Startup event loads scheduled actions from database (lines 127-145)
+
+3. **Executor Updated**: `backend/scheduled_action_executor.py`
+   - `execute_scheduled_actions()` - Now marks actions as executed/failed in database (lines 157-214)
+
+**Key Features**:
+- ✅ Actions persist across server restarts
+- ✅ Actions persist when user logs out
+- ✅ Actions execute even when user is not logged in (as long as server is running)
+- ✅ Action status tracked (pending, executed, failed, cancelled)
+- ✅ Error messages stored for failed actions
+- ✅ Execution timestamps recorded
+
+**Files Modified**:
+- backend/app.py
+- backend/scheduled_action_executor.py
+
+**Files Created**:
+- backend/scheduled_actions_db.py
+- backend/scripts/run_scheduled_actions_migration.py
+
+---
+
+### 5. Settings Persistence ✅ COMPLETED
+**Status**: User settings now persist across page refreshes, logout/login, and disconnections.
+
+**Implementation Details**:
+1. **Database Module Created**: `backend/user_settings_db.py`
+   - `save_user_setting()` - Saves user setting to database
+   - `get_user_setting()` - Gets user setting from database
+   - `get_all_user_settings()` - Gets all settings for an account
+   - `save_strategy_state()` - Saves strategy state to database
+   - `get_strategy_state()` - Gets strategy state from database
+
+2. **API Endpoints Added**: `backend/app.py`
+   - `GET /api/accounts/{account_id}/user_settings` - Get all settings (lines 2517-2535)
+   - `POST /api/accounts/{account_id}/user_settings` - Save a setting (lines 2537-2567)
+
+3. **Frontend API Methods Added**: `frontend/src/api.js`
+   - `getUserSettings()` - Fetch all settings (lines 479-486)
+   - `saveUserSetting()` - Save a setting (lines 488-499)
+
+4. **Frontend Integration**: `frontend/src/components/Messages.jsx`
+   - Load settings on mount (lines 228-252)
+   - Auto-save silent_mode when changed (lines 254-268)
+   - Auto-save opp_mode when changed (lines 270-284)
+   - Debounced saves (500ms) to avoid excessive database writes
+
+**Settings Currently Persisted**:
+- ✅ Silent mode state
+- ✅ OPP mode state
+
+**Settings Ready to Add** (infrastructure in place):
+- Use Step state
+- Auto Hedge state
+- All strategy states (hedge, quick_recovery, hedged_pause, ultimate_hedge)
+
+**Key Features**:
+- ✅ Settings persist across page refreshes
+- ✅ Settings persist when user logs out and back in
+- ✅ Settings persist when user gets disconnected
+- ✅ Debounced saves prevent excessive database writes
+- ✅ Settings load automatically on component mount
+
+**Files Modified**:
+- backend/app.py
+- frontend/src/api.js
+- frontend/src/components/Messages.jsx
+
+**Files Created**:
+- backend/user_settings_db.py
+
+---
+
+## REMAINING ISSUES TO FIX
+
+### 6. Alert Function Implementation ⚠️ INCOMPLETE
+**Status**: Alert function exists but has TODO placeholders.
+
+**Current State**:
+- Backend: `backend/trading_actions/alert_actions.py` - `set_alert()` function has TODO comment
+- Frontend: Calls `api.tradeAlert()` and `api.equityAlert()` but no popup shown to user
+- Alert data is sent to backend but no user notification mechanism exists
+
+**Required Implementation**:
+1. Complete `set_alert()` function in `alert_actions.py`
+2. Add popup notification mechanism (WebSocket or polling)
+3. Store alerts in database for persistence
+4. Display alerts to user when conditions are met
+
+**Files to Modify**:
+- backend/trading_actions/alert_actions.py
+- backend/app.py (add WebSocket or notification endpoint)
+- frontend/src/components/Messages.jsx (add alert display UI)
+
+---
+
+### 7. Stop Alert Implementation ⚠️ INCOMPLETE
+**Status**: Stop alert exists but has TODO placeholders.
+
+**Current State**:
+- Backend: `backend/trading_actions/alert_actions.py` - `stop_alert()` function has TODO comment
+- Should close all trades, stop bot, and show popup alert
+- Currently just logs a message
+
+**Required Implementation**:
+1. Complete `stop_alert()` function to:
+   - Call `close_all()` function to close all open trades
+   - Call `controller.stop(account_id)` to stop the bot
+   - Send popup alert to user
+2. Integrate with scheduled actions for persistence
+3. Add user notification when stop alert triggers
+
+**Files to Modify**:
+- backend/trading_actions/alert_actions.py
+- backend/app.py (ensure stop_alert endpoint works correctly)
+
+---
+
+### 8. Strategy Button Indicators ⚠️ NOT IMPLEMENTED
+**Status**: Need to add black dot indicators for strategy buttons when active.
+
+**Buttons Requiring Indicators**:
+- Hedge, Quick Recovery, Hedged Pause, Auto Hedge, Ultimate Hedge, Silent, OPP, Use Step
+
+**Required Implementation**:
+1. Add state variables in Messages.jsx for each strategy
+2. Add CSS class `has-scheduled` and indicator span to buttons
+3. Poll backend for strategy states or use WebSocket updates
+4. Load strategy states from database on component mount
+5. Save strategy states to database when changed
+
+**Files to Modify**:
+- frontend/src/components/Messages.jsx
+- backend/app.py (add endpoint to get/set strategy states)
+- backend/trading_actions/hedge_actions.py (implement hedge functions)
+
+---
+
+### 9. Mutual Exclusivity for Hedge Strategies ⚠️ NOT IMPLEMENTED
+**Status**: Need to prevent conflicting hedge strategies from being active simultaneously.
+
+**Conflicting Strategies**: Hedge, Hedged Pause, Ultimate Hedge
+
+**Required Behavior**: When one is activated, automatically deactivate the other two.
+
+**Files to Modify**:
+- frontend/src/components/Messages.jsx
+- backend/app.py (add strategy activation/deactivation endpoints)
+- backend/trading_actions/hedge_actions.py
+
+---
+
+### 10. Hedge Strategy Functions Implementation ⚠️ NOT IMPLEMENTED
+**Status**: Hedge strategy functions are stubs with TODO comments.
+
+**Functions to Implement**: hedge(), quick_recovery(), hedged_pause(), ultimate_hedge()
+
+**Files to Modify**:
+- backend/trading_actions/hedge_actions.py
 
 
-he scheduled buy order will now:
-Use the current market price (4338.36) when executed, not the stored price (4338.16)
-Retry automatically if it fails due to price-related errors
-Execute when trading goes live
-Should I check where execute_scheduled_actions is called in your bot/strategy code to ensure it runs when trading resumes?
 
 
-add editing ability to the scheduled actions pop up so user can edit tp, sl, buy, alert etc. volume size.  
+### 11. 
+did you ammend @c:\Users\henry\OneDrive\Desktop\XADXAI/backend\migrations\schema.sql aswell ? in order to use an mt5 connection, user must have mt5 app open on their machine, so allowing users to trade and keep the bot/scheduled actions always running when they are not connected is difficult- is there a way around this?    to avoid this issue we have implemented the choice of using a ctrader account which i think means that user can connect directly to the api without having to go through an app meaning they can use it from anywhere without having to use an app and simply opening the xadxai website. here are the credentials for ctrader user connections, lets ensure all features for the mt5 connection exist for the ctrader connections too so that all features of xadxai are usable with ctrader api : access token: 3MqbnG2sTxiyK1qoIPxVSgqIRwXOKEWHFatIf3Ytl3Q   refesh token: o7DT3VdGZryHzpOI7lZwbiX_hTgIjh3P0wqdxoqE-Wk   Token type: Bearer       You do need to implement the OAuth flow in your app; using the new client ID/secret and “just logging in” is not enough on its own. Your API credentials are used inside that OAuth flow to obtain access/refresh tokens, which you then use for application and account authentication before sending trading messages.
+​
 
-ensure multiple schedule actions can be made at once.
+What the new credentials actually do
+The Open API app gives you a client_id and client_secret, which identify your application and are required when exchanging the authorisation code for an access token at /apps/token.
+​
+
+Those credentials are never sent directly to the trading proxy as a “login”; instead, they are used in the OAuth 2.0 token exchange and later when refreshing tokens.
+​
+
+Required OAuth pieces in your app
+Your app must:
+
+Redirect the user to the cTrader OAuth URL with client_id, redirect_uri, and scope (trading or accounts).
+
+Receive the code on your redirect_uri, then call /apps/token with grant_type=authorization_code, code, client_id, client_secret to get accessToken and refreshToken.
+​
+
+Once you have accessToken, your app connects to the Open API proxy and sends ProtoOAApplicationAuthReq followed by ProtoOAAccountAuthReq using that token; only then can you trade or pull data.   clientID: 19545_2Yaa6scVOi9kgl94DejmeDBqNwlmCAennphWB3KBJZsjKXvGvQ     secret: aLL4cyhVhuV5zrlnOeVtSTpg0nh9WNYx780Zb7YuMfdAxUqD2F
+​

@@ -12,6 +12,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
+import uuid
 
 # Add project root to path
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,10 +124,30 @@ async def startup_event():
         except Exception as e:
             logger.warning(f"Could not auto-reconnect accounts: {e}")
 
+    # Load scheduled actions from database
+    if db_password:
+        try:
+            from backend.scheduled_actions_db import load_scheduled_actions
+            logger.info("Loading scheduled actions from database...")
+            actions_by_account = load_scheduled_actions()
+
+            # Restore to controller's in-memory storage
+            for account_id, actions in actions_by_account.items():
+                controller._scheduled_actions[account_id] = actions
+                logger.info(f"Restored {len(actions)} scheduled actions for account {account_id}")
+
+            if actions_by_account:
+                total_actions = sum(len(actions) for actions in actions_by_account.values())
+                logger.info(f"✅ Loaded {total_actions} scheduled actions from database across {len(actions_by_account)} accounts")
+            else:
+                logger.info("No pending scheduled actions found in database")
+        except Exception as e:
+            logger.warning(f"Could not load scheduled actions from database: {e}")
+
     # Register controller in bot_bridge so strategy can access it
     from backend.bot_bridge import register_controller
     register_controller(controller)
-    
+
     logger.info("Application startup complete")
 
 @app.on_event("shutdown")
@@ -241,10 +262,8 @@ class BotController:
         self.bridge_list_accounts = bridge_list_accounts
         # Store scheduled closes: {account_id: set(ticket1, ticket2, ...)}
         self._scheduled_closes = {}
-        # Store scheduled actions: {account_id: {action_type: action_data}}
-        # action_type can be: 'close_sells', 'close_buys', 'close_all', 'buy', 'sell', 
-        # 'hedge', 'quick_recovery', 'hedged_pause', 'ultimate_hedge', 'alert', 'stop_alert'
-        # action_data: {'type': action_type, 'params': {...}, 'timestamp': ...}
+        # Store scheduled actions: {account_id: [action_data1, action_data2, ...]}
+        # Each action_data will have a unique 'id', 'type', 'params', 'timestamp'
         self._scheduled_actions = {}
     
     def _get_bot(self, account_id: str):
@@ -399,32 +418,89 @@ class BotController:
             # If we can't check, assume trading is not live (safer)
             return False
     
-    def add_scheduled_action(self, account_id: str, action_type: str, params: dict = None):
-        """Schedule an action to execute when trading resumes."""
+    def add_scheduled_action(self, account_id: str, action_type: str, params: Optional[dict] = None) -> str:
+        """Schedule an action to execute when trading resumes. Returns action_id."""
+        from backend.scheduled_actions_db import save_scheduled_action, get_user_id_for_account
+        from backend.db_pool import USE_POOL
+
+        action_id = str(uuid.uuid4())
         if account_id not in self._scheduled_actions:
-            self._scheduled_actions[account_id] = {}
-        self._scheduled_actions[account_id][action_type] = {
+            self._scheduled_actions[account_id] = []
+
+        action_data = {
+            'id': action_id,
             'type': action_type,
             'params': params or {},
             'timestamp': None  # Will be set when executed
         }
-        logger.info(f"Scheduled action '{action_type}' for account {account_id} to execute on trading resume")
+        self._scheduled_actions[account_id].append(action_data)
+        logger.info(f"Scheduled action '{action_type}' with ID '{action_id}' for account {account_id} to execute on trading resume")
+
+        # Persist to database
+        if USE_POOL:
+            try:
+                user_id = get_user_id_for_account(account_id)
+                if user_id:
+                    save_scheduled_action(account_id, user_id, action_id, action_type, params or {})
+                else:
+                    logger.warning(f"Could not find user_id for account {account_id}, action not persisted to database")
+            except Exception as e:
+                logger.error(f"Failed to persist scheduled action to database: {e}")
+
+        return action_id
     
-    def remove_scheduled_action(self, account_id: str, action_type: str):
-        """Remove a scheduled action."""
-        if account_id in self._scheduled_actions and action_type in self._scheduled_actions[account_id]:
-            del self._scheduled_actions[account_id][action_type]
+    def remove_scheduled_action(self, account_id: str, action_id: str):
+        """Remove a scheduled action by its ID."""
+        from backend.scheduled_actions_db import remove_scheduled_action as db_remove_action
+        from backend.db_pool import USE_POOL
+
+        if account_id in self._scheduled_actions:
+            self._scheduled_actions[account_id] = [action for action in self._scheduled_actions[account_id] if action['id'] != action_id]
             if not self._scheduled_actions[account_id]:
                 del self._scheduled_actions[account_id]
-            logger.info(f"Removed scheduled action '{action_type}' for account {account_id}")
-    
-    def get_scheduled_actions(self, account_id: str) -> dict:
+            logger.info(f"Removed scheduled action '{action_id}' for account {account_id}")
+
+        # Remove from database
+        if USE_POOL:
+            try:
+                db_remove_action(action_id)
+            except Exception as e:
+                logger.error(f"Failed to remove scheduled action from database: {e}")
+
+    def update_scheduled_action(self, account_id: str, action_id: str, new_params: dict) -> bool:
+        """Update an existing scheduled action's parameters."""
+        from backend.scheduled_actions_db import update_scheduled_action_params
+        from backend.db_pool import USE_POOL
+
+        updated = False
+        if account_id in self._scheduled_actions:
+            for i, action in enumerate(self._scheduled_actions[account_id]):
+                if action['id'] == action_id:
+                    self._scheduled_actions[account_id][i]['params'].update(new_params)
+                    logger.info(f"Updated scheduled action '{action_id}' for account {account_id} with new params: {new_params}")
+                    updated = True
+                    break
+
+        if not updated:
+            logger.warning(f"Scheduled action '{action_id}' for account {account_id} not found for update.")
+            return False
+
+        # Update in database
+        if USE_POOL:
+            try:
+                update_scheduled_action_params(action_id, new_params)
+            except Exception as e:
+                logger.error(f"Failed to update scheduled action in database: {e}")
+
+        return True
+
+    def get_scheduled_actions(self, account_id: str) -> List[dict]:
         """Get all scheduled actions for an account."""
-        return self._scheduled_actions.get(account_id, {})
+        return self._scheduled_actions.get(account_id, [])
     
     def has_scheduled_action(self, account_id: str, action_type: str) -> bool:
         """Check if an action is scheduled for an account."""
-        return account_id in self._scheduled_actions and action_type in self._scheduled_actions[account_id]
+        return account_id in self._scheduled_actions and any(action['type'] == action_type for action in self._scheduled_actions[account_id])
     
     def list_accounts(self, username: Optional[str] = None) -> List[Account]:
         """List all accounts from database, filtered by user if provided."""
@@ -2177,76 +2253,167 @@ def api_close_sells(account_id: str, user=Depends(authenticate)):
 
 @app.post("/api/accounts/{account_id}/modify_position/{ticket}")
 def api_modify_position(account_id: str, ticket: int, request: dict = None, user=Depends(authenticate)):
-    """Modify Stop Loss and/or Take Profit for a position. Works with or without bot running."""
-    from backend.trading_actions import modify_sl_tp
+    """
+    Modify Stop Loss and/or Take Profit for a position, or schedule a close.
+    Works with or without bot running.
+    """
+    from backend.trading_actions import modify_sl_tp, close_position
     from backend.db_pool import get_db_connection, USE_POOL
     from psycopg2.extras import RealDictCursor
     
     if not request or not isinstance(request, dict):
-        raise HTTPException(status_code=400, detail="Request body required with 'sl' and/or 'tp' fields")
+        raise HTTPException(status_code=400, detail="Request body required with 'sl', 'tp', 'is_close' or 'close_with_tp' fields")
     
     sl = request.get('sl')
     tp = request.get('tp')
-    
-    # Both None is invalid
-    if sl is None and tp is None:
-        raise HTTPException(status_code=400, detail="At least one of 'sl' or 'tp' must be provided")
-    
-    # Try to get broker from bot first, then from account connection
+    is_close = request.get('is_close', False)
+    close_with_tp = request.get('close_with_tp', None) # Can be a float for TP to close at
+
     broker = controller.get_broker_for_account(account_id)
     if not broker:
         raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
     
-    result = modify_sl_tp(account_id, broker, ticket, sl, tp)
-    if result['success']:
-        # Store in database for persistence across display mode changes
+    is_trading_live = controller.is_trading_live(account_id)
+
+    # --- Handle Close Trade Scenario ---
+    if is_close:
+        if not is_trading_live:
+            # Market is closed, schedule the close action
+            params = {'ticket': ticket, 'symbol': request.get('symbol')}
+            if close_with_tp is not None:
+                params['tp'] = close_with_tp # Schedule to close with this TP
+            
+            action_id = controller.add_scheduled_action(account_id, 'close_trade', params)
+            
+            # Also remove it from _scheduled_closes if it was there as a simple scheduled close
+            # This is important to ensure the new, more detailed scheduled_action takes precedence
+            if ticket in controller._scheduled_closes.get(account_id, set()):
+                controller.remove_scheduled_close(account_id, ticket)
+
+            # Store pending TP/SL for scheduled close_trade if provided
+            if USE_POOL and (sl is not None or tp is not None):
+                try:
+                    with get_db_connection() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute("""
+                                INSERT INTO trade_control.pending_sl_tp_modifications 
+                                (account_id, ticket, sl, tp, status, action_id)
+                                VALUES (%s, %s, %s, %s, 'pending', %s)
+                                ON CONFLICT (account_id, ticket) 
+                                DO UPDATE SET 
+                                    sl = EXCLUDED.sl,
+                                    tp = EXCLUDED.tp,
+                                    status = 'pending',
+                                    action_id = EXCLUDED.action_id,
+                                    updated_at = NOW()
+                            """, (account_id, ticket, sl, tp, action_id))
+                            conn.commit()
+                except Exception as e:
+                    logger.warning(f"Failed to store pending TP/SL for scheduled close_trade in database: {e}")
+
+            return {"ok": True, "ticket": ticket, "message": f"Market closed. Scheduled trade {ticket} to close when market reopens.", "action_id": action_id}
+        else:
+            # Market is live, close the trade immediately
+            result = close_position(account_id, broker, ticket)
+            if result['success']:
+                # If closing with TP, attempt to modify TP first before closing
+                if close_with_tp is not None:
+                    modify_result = modify_sl_tp(account_id, broker, ticket, sl=None, tp=close_with_tp)
+                    if not modify_result['success']:
+                        logger.warning(f"Failed to set TP {close_with_tp} before closing trade {ticket}: {modify_result.get('error', 'Unknown error')}")
+                
+                # Remove any existing scheduled closes or TP/SL modifications for this trade
+                controller.remove_scheduled_close(account_id, ticket)
+                if USE_POOL:
+                    try:
+                        with get_db_connection() as conn:
+                            with conn.cursor() as cur:
+                                cur.execute("DELETE FROM trade_control.pending_sl_tp_modifications WHERE account_id = %s AND ticket = %s", (account_id, ticket))
+                                conn.commit()
+                    except Exception as e:
+                        logger.warning(f"Failed to clear pending TP/SL from database for closed trade {ticket}: {e}")
+
+                return {"ok": True, "ticket": ticket, "message": f"Position {ticket} closed successfully"}
+            else:
+                error_msg = result.get('error', 'Unknown error')
+                raise HTTPException(status_code=400, detail=f"Failed to close position {ticket}: {error_msg}")
+
+    # --- Handle SL/TP Modification Scenario ---
+    # Both None is invalid for SL/TP modification if not closing
+    if sl is None and tp is None:
+        raise HTTPException(status_code=400, detail="At least one of 'sl' or 'tp' must be provided for modification.")
+    
+    if not is_trading_live:
+        # Market is closed, schedule the SL/TP modification action
+        params = {'ticket': ticket, 'symbol': request.get('symbol')}
+        if sl is not None:
+            params['sl'] = sl
+        if tp is not None:
+            params['tp'] = tp
+        
+        action_id = controller.add_scheduled_action(account_id, 'modify_sl_tp', params)
+
+        # Store pending TP/SL in database for persistence
         if USE_POOL:
             try:
                 with get_db_connection() as conn:
                     with conn.cursor() as cur:
                         cur.execute("""
                             INSERT INTO trade_control.pending_sl_tp_modifications 
-                            (account_id, ticket, sl, tp, status, applied_at)
-                            VALUES (%s, %s, %s, %s, 'applied', NOW())
-                            ON CONFLICT (account_id, ticket) 
-                            DO UPDATE SET 
-                                sl = EXCLUDED.sl,
-                                tp = EXCLUDED.tp,
-                                status = 'applied',
-                                applied_at = NOW(),
-                                updated_at = NOW()
-                        """, (account_id, ticket, sl, tp))
-                        conn.commit()
-            except Exception as e:
-                logger.warning(f"Failed to store TP/SL in database: {e}")
-        
-        return {"ok": True, "ticket": ticket, "message": f"Position {ticket} modified successfully"}
-    else:
-        # If modification failed (e.g., market closed), store as pending in database
-        error_msg = result.get('error', '')
-        is_market_closed = 'market closed' in error_msg.lower() or '10018' in str(error_msg)
-        
-        if USE_POOL and is_market_closed:
-            try:
-                with get_db_connection() as conn:
-                    with conn.cursor() as cur:
-                        cur.execute("""
-                            INSERT INTO trade_control.pending_sl_tp_modifications 
-                            (account_id, ticket, sl, tp, status, error_message)
+                            (account_id, ticket, sl, tp, status, action_id)
                             VALUES (%s, %s, %s, %s, 'pending', %s)
                             ON CONFLICT (account_id, ticket) 
                             DO UPDATE SET 
                                 sl = EXCLUDED.sl,
                                 tp = EXCLUDED.tp,
                                 status = 'pending',
-                                error_message = EXCLUDED.error_message,
+                                action_id = EXCLUDED.action_id,
                                 updated_at = NOW()
-                        """, (account_id, ticket, sl, tp, error_msg))
+                        """, (account_id, ticket, sl, tp, action_id))
                         conn.commit()
             except Exception as e:
                 logger.warning(f"Failed to store pending TP/SL in database: {e}")
-        
-        raise HTTPException(status_code=400, detail=result.get('error', f"Failed to modify position {ticket}"))
+
+        return {"ok": True, "ticket": ticket, "message": f"Market closed. Scheduled SL/TP modification for {ticket} when market reopens.", "action_id": action_id}
+    else:
+        # Market is live, modify SL/TP immediately
+        result = modify_sl_tp(account_id, broker, ticket, sl, tp)
+        if result['success']:
+            # Store in database for persistence across display mode changes
+            if USE_POOL:
+                try:
+                    with get_db_connection() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute("""
+                                INSERT INTO trade_control.pending_sl_tp_modifications 
+                                (account_id, ticket, sl, tp, status, applied_at)
+                                VALUES (%s, %s, %s, %s, 'applied', NOW())
+                                ON CONFLICT (account_id, ticket) 
+                                DO UPDATE SET 
+                                    sl = EXCLUDED.sl,
+                                    tp = EXCLUDED.tp,
+                                    status = 'applied',
+                                    applied_at = NOW(),
+                                    updated_at = NOW()
+                            """, (account_id, ticket, sl, tp))
+                            conn.commit()
+                except Exception as e:
+                    logger.warning(f"Failed to store TP/SL in database: {e}")
+            
+            # Remove any pending scheduled modifications if a live modification succeeded
+            if USE_POOL:
+                try:
+                    with get_db_connection() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute("DELETE FROM trade_control.pending_sl_tp_modifications WHERE account_id = %s AND ticket = %s AND status = 'pending'", (account_id, ticket))
+                            conn.commit()
+                except Exception as e:
+                    logger.warning(f"Failed to clear pending TP/SL from database for trade {ticket}: {e}")
+
+            return {"ok": True, "ticket": ticket, "message": f"Position {ticket} modified successfully"}
+        else:
+            error_msg = result.get('error', 'Unknown error')
+            raise HTTPException(status_code=400, detail=f"Failed to modify S/L/T/P for position {ticket}: {error_msg}")
 
 
 @app.post("/api/accounts/{account_id}/close_position/{ticket}")
@@ -2298,32 +2465,105 @@ def api_is_trading_live(account_id: str, user=Depends(authenticate)):
     return {"ok": True, "is_live": is_live}
 
 
-@app.post("/api/accounts/{account_id}/schedule_action/{action_type}")
-def api_schedule_action(account_id: str, action_type: str, request: dict = None, user=Depends(authenticate)):
-    """Schedule an action to execute when trading resumes."""
+@app.post("/api/accounts/{account_id}/scheduled_actions/{action_id}")
+def api_update_scheduled_action(account_id: str, action_id: str, request: dict, user=Depends(authenticate)):
+    """Update an existing scheduled action's parameters."""
+    if not request or not isinstance(request, dict):
+        raise HTTPException(status_code=400, detail="Request body required with new parameters.")
+    
+    success = controller.update_scheduled_action(account_id, action_id, request)
+    if not success:
+        raise HTTPException(status_code=404, detail=f"Scheduled action {action_id} not found.")
+    return {"ok": True, "action_id": action_id, "updated": True}
+
+
+@app.post("/api/accounts/{account_id}/scheduled_actions")
+def api_schedule_action(account_id: str, request: dict, user=Depends(authenticate)):
+    """Schedule an action to be executed when trading resumes."""
+    action_type = request.get('action_type')
+    if not action_type:
+        raise HTTPException(status_code=400, detail="'action_type' is required.")
+
+    # Add other valid actions here as they are implemented in scheduled_action_executor.py
     valid_actions = ['close_sells', 'close_buys', 'close_all', 'buy', 'sell', 
                      'hedge', 'quick_recovery', 'hedged_pause', 'ultimate_hedge', 
-                     'alert', 'stop_alert', 'modify_sl_tp']
+                     'alert', 'stop_alert', 'modify_sl_tp', 'trade_alert', 'equity_alert', 'close_trade']
+    
     if action_type not in valid_actions:
         raise HTTPException(status_code=400, detail=f"Invalid action type. Must be one of: {valid_actions}")
     
     params = request.get('params', {}) if isinstance(request, dict) else {}
-    controller.add_scheduled_action(account_id, action_type, params)
-    return {"ok": True, "action_type": action_type, "scheduled": True}
+    action_id = controller.add_scheduled_action(account_id, action_type, params)
+    return {"ok": True, "action_type": action_type, "action_id": action_id, "scheduled": True}
+
+@app.post("/api/accounts/{account_id}/cancel_scheduled_action/{action_id}")
+def api_cancel_scheduled_action(account_id: str, action_id: str, user=Depends(authenticate)):
+    """Cancel a scheduled action by its ID."""
+    controller.remove_scheduled_action(account_id, action_id)
+    return {"ok": True, "action_id": action_id, "cancelled": True}
 
 
-@app.post("/api/accounts/{account_id}/cancel_scheduled_action/{action_type}")
-def api_cancel_scheduled_action(account_id: str, action_type: str, user=Depends(authenticate)):
-    """Cancel a scheduled action."""
-    controller.remove_scheduled_action(account_id, action_type)
-    return {"ok": True, "action_type": action_type, "scheduled": False}
+class ScheduledActionsResponse(BaseModel):
+    ok: bool
+    actions: List[Dict]
 
-
-@app.get("/api/accounts/{account_id}/scheduled_actions")
+@app.get("/api/accounts/{account_id}/scheduled_actions", response_model=ScheduledActionsResponse)
 def api_get_scheduled_actions(account_id: str, user=Depends(authenticate)):
     """Get all scheduled actions for an account."""
     actions = controller.get_scheduled_actions(account_id)
     return {"ok": True, "actions": actions}
+
+
+@app.get("/api/accounts/{account_id}/user_settings")
+def api_get_account_user_settings(account_id: str, user=Depends(authenticate)):
+    """Get all user settings for an account."""
+    from backend.user_settings_db import get_all_user_settings
+    from backend.db_auth import get_user_id
+    from backend.db_pool import USE_POOL
+
+    if not USE_POOL:
+        return {"ok": True, "settings": {}}
+
+    try:
+        user_id = get_user_id(user)
+        if not user_id:
+            raise HTTPException(status_code=404, detail="User not found")
+
+        settings = get_all_user_settings(account_id, user_id)
+        return {"ok": True, "settings": settings}
+    except Exception as e:
+        logger.error(f"Error getting user settings for account {account_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Error getting user settings: {e}")
+
+
+@app.post("/api/accounts/{account_id}/user_settings")
+def api_save_account_user_setting(account_id: str, request: dict, user=Depends(authenticate)):
+    """Save a user setting for an account."""
+    from backend.user_settings_db import save_user_setting
+    from backend.db_auth import get_user_id
+    from backend.db_pool import USE_POOL
+
+    if not USE_POOL:
+        return {"ok": True}
+
+    try:
+        user_id = get_user_id(user)
+        if not user_id:
+            raise HTTPException(status_code=404, detail="User not found")
+
+        setting_key = request.get('setting_key')
+        setting_value = request.get('setting_value')
+
+        if not setting_key:
+            raise HTTPException(status_code=400, detail="setting_key is required")
+
+        save_user_setting(account_id, user_id, setting_key, setting_value)
+        return {"ok": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error saving user setting for account {account_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Error saving user setting: {e}")
 
 
 @app.post("/api/accounts/{account_id}/buy")

@@ -10,6 +10,12 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
   const actionsPopupRef = useRef(null)
   const [silentMode, setSilentMode] = useState(false)
   const [oppMode, setOppMode] = useState(false)
+  const [useStepMode, setUseStepMode] = useState(false)
+  const [autoHedgeMode, setAutoHedgeMode] = useState(false)
+  const [hedgeMode, setHedgeMode] = useState(false)
+  const [quickRecoveryMode, setQuickRecoveryMode] = useState(false)
+  const [hedgedPauseMode, setHedgedPauseMode] = useState(false)
+  const [ultimateHedgeMode, setUltimateHedgeMode] = useState(false)
   const [showMarketOrderModal, setShowMarketOrderModal] = useState(false)
   const [marketOrderType, setMarketOrderType] = useState(null) // 'buy' or 'sell'
   const [marketOrderSymbol, setMarketOrderSymbol] = useState(symbol || 'XAUUSD')
@@ -32,6 +38,10 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
   const [alertCurrentPrice, setAlertCurrentPrice] = useState(null)
   const [showScheduledActionsModal, setShowScheduledActionsModal] = useState(false)
   const [scheduledActionsList, setScheduledActionsList] = useState([])
+  const [editingScheduledActionId, setEditingScheduledActionId] = useState(null)
+  const [editingScheduledActionField, setEditingScheduledActionField] = useState(null)
+  const [editingScheduledActionValue, setEditingScheduledActionValue] = useState('')
+
   const [tradePrices, setTradePrices] = useState({ sellPrice: '0.00', buyPrice: '0.00' })
   const [footerVolume, setFooterVolume] = useState('0.01')
   const [isFooterVolumeEditing, setIsFooterVolumeEditing] = useState(false)
@@ -192,17 +202,21 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
   // Check if trading is live and load scheduled actions
   useEffect(() => {
     if (!accountId) return
-    
+
     const checkTradingLive = async () => {
       try {
         if (api.isAuthenticated && api.isAuthenticated()) {
           const result = await api.isTradingLive(accountId)
           setIsTradingLive(result.is_live || false)
-          
-          // Load scheduled actions
+
+          // Load scheduled actions - API returns array of action objects
           const actionsResult = await api.getScheduledActions(accountId)
-          if (actionsResult.actions) {
-            setScheduledActions(new Set(Object.keys(actionsResult.actions)))
+          if (actionsResult.actions && Array.isArray(actionsResult.actions)) {
+            // Create a Set of action types for indicator tracking
+            const actionTypes = actionsResult.actions.map(action => action.type || action.action_type)
+            setScheduledActions(new Set(actionTypes))
+          } else {
+            setScheduledActions(new Set())
           }
         }
       } catch (error) {
@@ -210,12 +224,201 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
         setIsTradingLive(true)
       }
     }
-    
+
     checkTradingLive()
     const interval = setInterval(checkTradingLive, 5000) // Check every 5 seconds
     return () => clearInterval(interval)
   }, [accountId])
-  
+
+  // Load user settings on mount
+  useEffect(() => {
+    if (!accountId) return
+
+    const loadSettings = async () => {
+      try {
+        if (api.isAuthenticated && api.isAuthenticated()) {
+          const result = await api.getUserSettings(accountId)
+          if (result.ok && result.settings) {
+            // Load silent mode
+            if (result.settings.silent_mode !== undefined) {
+              setSilentMode(result.settings.silent_mode)
+            }
+            // Load opp mode
+            if (result.settings.opp_mode !== undefined) {
+              setOppMode(result.settings.opp_mode)
+            }
+            // Load use step mode
+            if (result.settings.use_step_mode !== undefined) {
+              setUseStepMode(result.settings.use_step_mode)
+            }
+            // Load auto hedge mode
+            if (result.settings.auto_hedge_mode !== undefined) {
+              setAutoHedgeMode(result.settings.auto_hedge_mode)
+            }
+            // Load hedge mode
+            if (result.settings.hedge_mode !== undefined) {
+              setHedgeMode(result.settings.hedge_mode)
+            }
+            // Load quick recovery mode
+            if (result.settings.quick_recovery_mode !== undefined) {
+              setQuickRecoveryMode(result.settings.quick_recovery_mode)
+            }
+            // Load hedged pause mode
+            if (result.settings.hedged_pause_mode !== undefined) {
+              setHedgedPauseMode(result.settings.hedged_pause_mode)
+            }
+            // Load ultimate hedge mode
+            if (result.settings.ultimate_hedge_mode !== undefined) {
+              setUltimateHedgeMode(result.settings.ultimate_hedge_mode)
+            }
+            console.log('Loaded user settings:', result.settings)
+          }
+        }
+      } catch (error) {
+        console.error('Failed to load user settings:', error)
+      }
+    }
+
+    loadSettings()
+  }, [accountId])
+
+  // Save silent mode when it changes
+  useEffect(() => {
+    if (!accountId) return
+
+    const saveSettings = async () => {
+      try {
+        if (api.isAuthenticated && api.isAuthenticated()) {
+          await api.saveUserSetting(accountId, 'silent_mode', silentMode)
+          console.log('Saved silent_mode:', silentMode)
+        }
+      } catch (error) {
+        console.error('Failed to save silent_mode:', error)
+      }
+    }
+
+    // Don't save on initial mount, only on changes
+    // Use a flag to track if this is the first render
+    const timeoutId = setTimeout(saveSettings, 500) // Debounce to avoid too many saves
+    return () => clearTimeout(timeoutId)
+  }, [silentMode, accountId])
+
+  // Save opp mode when it changes
+  useEffect(() => {
+    if (!accountId) return
+
+    const saveSettings = async () => {
+      try {
+        if (api.isAuthenticated && api.isAuthenticated()) {
+          await api.saveUserSetting(accountId, 'opp_mode', oppMode)
+          console.log('Saved opp_mode:', oppMode)
+        }
+      } catch (error) {
+        console.error('Failed to save opp_mode:', error)
+      }
+    }
+
+    // Don't save on initial mount, only on changes
+    const timeoutId = setTimeout(saveSettings, 500) // Debounce to avoid too many saves
+    return () => clearTimeout(timeoutId)
+  }, [oppMode, accountId])
+
+  // Save use step mode when it changes
+  useEffect(() => {
+    if (!accountId) return
+    const timeoutId = setTimeout(async () => {
+      try {
+        if (api.isAuthenticated && api.isAuthenticated()) {
+          await api.saveUserSetting(accountId, 'use_step_mode', useStepMode)
+          console.log('Saved use_step_mode:', useStepMode)
+        }
+      } catch (error) {
+        console.error('Failed to save use_step_mode:', error)
+      }
+    }, 500)
+    return () => clearTimeout(timeoutId)
+  }, [useStepMode, accountId])
+
+  // Save auto hedge mode when it changes
+  useEffect(() => {
+    if (!accountId) return
+    const timeoutId = setTimeout(async () => {
+      try {
+        if (api.isAuthenticated && api.isAuthenticated()) {
+          await api.saveUserSetting(accountId, 'auto_hedge_mode', autoHedgeMode)
+          console.log('Saved auto_hedge_mode:', autoHedgeMode)
+        }
+      } catch (error) {
+        console.error('Failed to save auto_hedge_mode:', error)
+      }
+    }, 500)
+    return () => clearTimeout(timeoutId)
+  }, [autoHedgeMode, accountId])
+
+  // Save hedge mode when it changes
+  useEffect(() => {
+    if (!accountId) return
+    const timeoutId = setTimeout(async () => {
+      try {
+        if (api.isAuthenticated && api.isAuthenticated()) {
+          await api.saveUserSetting(accountId, 'hedge_mode', hedgeMode)
+          console.log('Saved hedge_mode:', hedgeMode)
+        }
+      } catch (error) {
+        console.error('Failed to save hedge_mode:', error)
+      }
+    }, 500)
+    return () => clearTimeout(timeoutId)
+  }, [hedgeMode, accountId])
+
+  // Save quick recovery mode when it changes
+  useEffect(() => {
+    if (!accountId) return
+    const timeoutId = setTimeout(async () => {
+      try {
+        if (api.isAuthenticated && api.isAuthenticated()) {
+          await api.saveUserSetting(accountId, 'quick_recovery_mode', quickRecoveryMode)
+          console.log('Saved quick_recovery_mode:', quickRecoveryMode)
+        }
+      } catch (error) {
+        console.error('Failed to save quick_recovery_mode:', error)
+      }
+    }, 500)
+    return () => clearTimeout(timeoutId)
+  }, [quickRecoveryMode, accountId])
+
+  // Save hedged pause mode when it changes
+  useEffect(() => {
+    if (!accountId) return
+    const timeoutId = setTimeout(async () => {
+      try {
+        if (api.isAuthenticated && api.isAuthenticated()) {
+          await api.saveUserSetting(accountId, 'hedged_pause_mode', hedgedPauseMode)
+          console.log('Saved hedged_pause_mode:', hedgedPauseMode)
+        }
+      } catch (error) {
+        console.error('Failed to save hedged_pause_mode:', error)
+      }
+    }, 500)
+    return () => clearTimeout(timeoutId)
+  }, [hedgedPauseMode, accountId])
+
+  // Save ultimate hedge mode when it changes
+  useEffect(() => {
+    if (!accountId) return
+    const timeoutId = setTimeout(async () => {
+      try {
+        if (api.isAuthenticated && api.isAuthenticated()) {
+          await api.saveUserSetting(accountId, 'ultimate_hedge_mode', ultimateHedgeMode)
+          console.log('Saved ultimate_hedge_mode:', ultimateHedgeMode)
+        }
+      } catch (error) {
+        console.error('Failed to save ultimate_hedge_mode:', error)
+      }
+    }, 500)
+    return () => clearTimeout(timeoutId)
+  }, [ultimateHedgeMode, accountId])
+
   // Helper function to calculate S/L or T/P in currency or price format
   const formatSlTp = (trade, field, displayMode) => {
     const value = getSlTpValue(trade, field)
@@ -819,25 +1022,21 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
       const loadScheduledActions = async () => {
         try {
           const response = await api.getScheduledActions(accountId)
-          // API returns {ok: true, actions: {...}} where actions is a dictionary
-          // Convert dictionary to array of action objects
-          const actionsDict = response?.actions || {}
-          let actionsArray = []
-          
-          if (actionsDict && typeof actionsDict === 'object' && !Array.isArray(actionsDict)) {
-            // Convert dictionary to array
-            actionsArray = Object.values(actionsDict).map(action => ({
-              type: action.type || action,
-              action_type: action.type || action,
-              params: action.params || {},
-              timestamp: action.timestamp || null
-            }))
-          } else if (Array.isArray(actionsDict)) {
-            // Already an array
-            actionsArray = actionsDict
-          }
-          
-          setScheduledActionsList(actionsArray)
+          // API returns {ok: true, actions: [...]} where actions is an array
+          const actionsArray = response?.actions || []
+
+          // Ensure we have an array with proper structure
+          const formattedActions = Array.isArray(actionsArray)
+            ? actionsArray.map(action => ({
+                id: action.id,
+                type: action.type || action.action_type,
+                action_type: action.type || action.action_type,
+                params: action.params || {},
+                timestamp: action.timestamp || null
+              }))
+            : []
+
+          setScheduledActionsList(formattedActions)
         } catch (error) {
           console.error('Error loading scheduled actions:', error)
           setScheduledActionsList([])
@@ -849,7 +1048,48 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
       return () => clearInterval(interval)
     }
   }, [showScheduledActionsModal, accountId])
-  
+
+  // Handle editing scheduled action parameters
+  const handleScheduledActionEdit = async (actionId, field, newValue) => {
+    try {
+      // Update the action parameter
+      const params = { [field]: parseFloat(newValue) || newValue }
+      await api.updateScheduledAction(accountId, actionId, params)
+
+      // Update local state
+      setScheduledActionsList(prev => prev.map(action => {
+        if (action.id === actionId) {
+          return {
+            ...action,
+            params: {
+              ...action.params,
+              [field]: parseFloat(newValue) || newValue
+            }
+          }
+        }
+        return action
+      }))
+
+      // Clear editing state
+      setEditingScheduledActionId(null)
+      setEditingScheduledActionField(null)
+      setEditingScheduledActionValue('')
+
+      if (window.addUserMessage) {
+        await window.addUserMessage(`Updated ${field} for scheduled action`, 'success')
+      }
+    } catch (error) {
+      console.error('Error updating scheduled action:', error)
+      if (window.addUserMessage) {
+        await window.addUserMessage(`Error updating action: ${error.message || 'Unknown error'}`, 'error')
+      }
+      // Clear editing state on error
+      setEditingScheduledActionId(null)
+      setEditingScheduledActionField(null)
+      setEditingScheduledActionValue('')
+    }
+  }
+
   // Load closed trades and messages when accountId changes or account connection status changes
   useEffect(() => {
     if (accountId) {
@@ -4252,18 +4492,16 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                         // Cancel all scheduled actions
                         for (const action of scheduledActionsList) {
                           try {
-                            const actionType = action.type || action.action_type || action
-                            if (actionType) {
-                              await api.cancelScheduledAction(accountId, actionType)
-                            }
+                            await api.cancelScheduledAction(accountId, action.id)
                           } catch (error) {
-                            console.error(`Error canceling action ${action.type || action.action_type}:`, error)
+                            console.error(`Error canceling action ${action.id}:`, error)
                           }
                         }
                         if (window.addUserMessage) {
                           window.addUserMessage('All scheduled actions canceled', 'success')
                         }
                         setScheduledActionsList([])
+                        setScheduledActions(new Set()) // Clear the indicator tracking
                         if (onRefresh) onRefresh()
                       } catch (error) {
                         console.error('Error canceling all actions:', error)
@@ -4289,86 +4527,173 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                   </button>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  {Array.isArray(scheduledActionsList) && scheduledActionsList.length > 0 && scheduledActionsList.map((action, index) => (
-                    <div
-                      key={index}
-                      style={{
-                        padding: '16px',
-                        background: 'var(--bg-color)',
-                        border: '1px solid var(--border-color)',
-                        borderRadius: '6px',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center'
-                      }}
-                    >
-                      <div style={{ flex: 1 }}>
-                        <div style={{ fontWeight: '600', color: 'var(--text-color)', marginBottom: '4px' }}>
-                          {action.type || action.action_type || 'Unknown Action'}
-                        </div>
-                        {action.params && Object.keys(action.params).length > 0 && (
-                          <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                            {Object.entries(action.params).map(([key, value]) => {
-                              // Don't show price for buy/sell market orders (uses current market price on execution)
-                              if ((action.type === 'buy' || action.action_type === 'buy' || 
-                                   action.type === 'sell' || action.action_type === 'sell') && 
-                                  key === 'price') {
-                                return null
-                              }
-                              return (
-                                <span key={key} style={{ marginRight: '12px' }}>
-                                  {key}: {typeof value === 'object' ? JSON.stringify(value) : String(value)}
-                                </span>
-                              )
-                            })}
-                          </div>
-                        )}
-                        {action.timestamp && (
-                          <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                            Scheduled: {new Date(action.timestamp).toLocaleString()}
-                          </div>
-                        )}
-                      </div>
-                      <button
-                        onClick={async () => {
-                          try {
-                            await api.cancelScheduledAction(accountId, action.type || action.action_type)
-                            if (window.addUserMessage) {
-                              window.addUserMessage(`Canceled scheduled action: ${action.type || action.action_type}`, 'success')
-                            }
-                            // Remove from list
-                            setScheduledActionsList(prev => prev.filter((_, i) => i !== index))
-                            if (onRefresh) onRefresh()
-                          } catch (error) {
-                            console.error('Error canceling action:', error)
-                            if (window.addUserMessage) {
-                              window.addUserMessage(`Error canceling action: ${error.message || 'Unknown error'}`, 'error')
-                            }
-                          }
-                        }}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {Array.isArray(scheduledActionsList) && scheduledActionsList.length > 0 && scheduledActionsList.map((action, index) => {
+                    const actionType = action.type || action.action_type || 'unknown'
+                    const isBuyOrSell = actionType === 'buy' || actionType === 'sell'
+                    const isCloseAction = actionType === 'close_buys' || actionType === 'close_sells' || actionType === 'close_all' || actionType === 'close_trade'
+
+                    return (
+                      <div
+                        key={action.id || index}
                         style={{
-                          background: 'transparent',
-                          border: 'none',
-                          fontSize: '18px',
-                          cursor: 'pointer',
-                          color: '#ef4444',
-                          padding: '4px 8px',
-                          marginLeft: '12px',
+                          padding: '12px',
+                          background: 'var(--bg-color)',
+                          border: '1px solid var(--border-color)',
+                          borderRadius: '6px',
                           display: 'flex',
+                          justifyContent: 'space-between',
                           alignItems: 'center',
-                          justifyContent: 'center',
-                          width: '32px',
-                          height: '32px'
+                          gap: '12px'
                         }}
-                        title="Cancel this action"
                       >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-        </div>
-        </>
+                        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          {/* Action Type */}
+                          <div style={{
+                            fontWeight: '600',
+                            color: isBuyOrSell
+                              ? (actionType === 'buy' ? '#10b981' : '#ef4444')
+                              : 'var(--text-color)',
+                            fontSize: '13px',
+                            textTransform: 'uppercase'
+                          }}>
+                            {actionType.replace(/_/g, ' ')}
+                          </div>
+
+                          {/* Parameters Display */}
+                          {action.params && Object.keys(action.params).length > 0 && (
+                            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+                              {Object.entries(action.params).map(([key, value]) => {
+                                // Don't show price for buy/sell market orders
+                                if (isBuyOrSell && key === 'price') {
+                                  return null
+                                }
+
+                                const isEditing = editingScheduledActionId === action.id && editingScheduledActionField === key
+                                const displayValue = typeof value === 'object' ? JSON.stringify(value) : String(value)
+
+                                // Determine if this field should be editable
+                                const isEditableField = ['volume', 'sl', 'tp', 'ticket', 'target_equity', 'price_threshold'].includes(key)
+
+                                return (
+                                  <div
+                                    key={key}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: '4px',
+                                      fontSize: '11px',
+                                      cursor: isEditableField ? 'pointer' : 'default',
+                                      padding: '4px 8px',
+                                      background: 'var(--bg-secondary)',
+                                      borderRadius: '4px',
+                                      border: isEditing ? '1px solid var(--primary-color)' : '1px solid transparent'
+                                    }}
+                                    onClick={() => {
+                                      if (isEditableField) {
+                                        setEditingScheduledActionId(action.id)
+                                        setEditingScheduledActionField(key)
+                                        setEditingScheduledActionValue(displayValue)
+                                      }
+                                    }}
+                                  >
+                                    <span style={{ color: 'var(--text-secondary)', fontWeight: '500' }}>
+                                      {key.toUpperCase()}:
+                                    </span>
+                                    {isEditing ? (
+                                      <input
+                                        type={['sl', 'tp', 'volume', 'price', 'target_equity', 'price_threshold', 'ticket'].includes(key) ? 'number' : 'text'}
+                                        step={key === 'volume' ? '0.01' : key === 'ticket' ? '1' : 'any'}
+                                        value={editingScheduledActionValue}
+                                        onChange={(e) => setEditingScheduledActionValue(e.target.value)}
+                                        onBlur={() => handleScheduledActionEdit(action.id, key, editingScheduledActionValue)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.target.blur()
+                                          } else if (e.key === 'Escape') {
+                                            setEditingScheduledActionId(null)
+                                            setEditingScheduledActionField(null)
+                                            setEditingScheduledActionValue('')
+                                          }
+                                        }}
+                                        autoFocus
+                                        onClick={(e) => e.stopPropagation()}
+                                        style={{
+                                          width: '70px',
+                                          padding: '2px 4px',
+                                          borderRadius: '3px',
+                                          border: '1px solid var(--primary-color)',
+                                          background: 'var(--card-bg)',
+                                          color: 'var(--text-color)',
+                                          fontSize: '11px',
+                                          outline: 'none'
+                                        }}
+                                      />
+                                    ) : (
+                                      <span style={{
+                                        color: 'var(--text-color)',
+                                        fontWeight: '600',
+                                        minWidth: '40px'
+                                      }}>
+                                        {displayValue}
+                                      </span>
+                                    )}
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Cancel Button */}
+                        <button
+                          onClick={async () => {
+                            try {
+                              await api.cancelScheduledAction(accountId, action.id)
+                              if (window.addUserMessage) {
+                                window.addUserMessage(`Canceled scheduled ${actionType.replace(/_/g, ' ')}`, 'success')
+                              }
+                              // Remove from list and update indicator tracking
+                              setScheduledActionsList(prev => prev.filter((item) => item.id !== action.id))
+                              setScheduledActions(prev => {
+                                const newSet = new Set(prev)
+                                newSet.delete(actionType)
+                                return newSet
+                              })
+                              if (onRefresh) onRefresh()
+                            } catch (error) {
+                              console.error('Error canceling action:', error)
+                              if (window.addUserMessage) {
+                                window.addUserMessage(`Error canceling action: ${error.message || 'Unknown error'}`, 'error')
+                              }
+                            }
+                          }}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            fontSize: '20px',
+                            cursor: 'pointer',
+                            color: '#ef4444',
+                            padding: '4px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            width: '28px',
+                            height: '28px',
+                            borderRadius: '4px',
+                            transition: 'background 0.2s'
+                          }}
+                          onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(239, 68, 68, 0.1)'}
+                          onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+                          title="Cancel this action"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              </>
             )}
           </div>
         </div>
