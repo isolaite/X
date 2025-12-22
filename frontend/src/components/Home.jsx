@@ -213,7 +213,7 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
       // The backend will handle scheduling if needed
       const sl = field === 'sl' ? newPrice : (getSlTpValue(trade, 'sl') || null)
       const tp = field === 'tp' ? newPrice : (getSlTpValue(trade, 'tp') || null)
-      await api.modifyPosition(accountId, ticket, sl, tp)
+      await api.modifyPosition(accountId, ticket, { sl, tp })
       
       // Update local cache immediately so the value stays visible
       setLocalSlTpCache(prev => {

@@ -510,7 +510,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
       // The backend will handle scheduling if needed
       const sl = field === 'sl' ? newPrice : (getSlTpValue(trade, 'sl') || null)
       const tp = field === 'tp' ? newPrice : (getSlTpValue(trade, 'tp') || null)
-      await api.modifyPosition(accountId, ticket, sl, tp)
+      await api.modifyPosition(accountId, ticket, { sl, tp })
       
       // Update local cache immediately so the value stays visible
       setLocalSlTpCache(prev => {
@@ -2643,7 +2643,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                         // If we have absolute values, set TP/SL
                         if (tpValue !== null || slValue !== null) {
                           try {
-                            await api.modifyPosition(accountId, ticket, slValue, tpValue)
+                            await api.modifyPosition(accountId, ticket, { sl: slValue, tp: tpValue })
                           } catch (error) {
                             console.error('Error setting TP/SL:', error)
                             if (window.addUserMessage) {

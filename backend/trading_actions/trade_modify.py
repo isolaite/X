@@ -33,7 +33,8 @@ def modify_sl_tp(account_id: str, broker, ticket: int, sl: Optional[float] = Non
             return {'success': False, 'ticket': ticket, 'error': f'Position {ticket} not found'}
         
         # Log the values being sent to MT5
-        logger.info(f"Modifying position {ticket}: SL={sl}, TP={tp}, Position type={position.direction}, Entry={position.price_open}, Current profit={position.profit}")
+        position_type = 'BUY' if position.type == 0 else 'SELL'
+        logger.info(f"Modifying position {ticket}: SL={sl}, TP={tp}, Position type={position_type}, Entry={position.price_open}, Current profit={position.profit}")
         
         # Modify the position
         result = broker.modify_position(

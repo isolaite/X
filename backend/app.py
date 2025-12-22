@@ -2375,7 +2375,119 @@ def api_modify_position(account_id: str, ticket: int, request: dict = None, user
         raise HTTPException(status_code=404, detail=f"Position {ticket} not found")
     
     # Log the received values for debugging
-    logger.info(f"Received TP/SL modification request for ticket {ticket}: sl={sl}, tp={tp}, position profit={position.profit}, entry={position.price_open}")
+    position_type = 'BUY' if position.type == 0 else 'SELL'
+    logger.info(f"Received TP/SL modification request for ticket {ticket}: sl={sl}, tp={tp}, position profit={position.profit}, entry={position.price_open}, type={position_type}")
+    
+    # Get symbol info for proper price calculation
+    try:
+        import MetaTrader5 as mt5
+        symbol_info = mt5.symbol_info(position.symbol)
+    except Exception as e:
+        logger.warning(f"Could not import MT5 or get symbol info: {e}")
+        symbol_info = None
+    
+    if symbol_info:
+        # Calculate price per profit unit (how much price needs to change for $1 profit)
+        # For forex: profit = (price_change * volume * contract_size) / point
+        # For gold/commodities: profit = price_change * volume * contract_size
+        contract_size = symbol_info.trade_contract_size
+        point = symbol_info.point
+        
+        # Convert profit-based TP/SL to price levels
+        # Frontend sends: entry_price + profit_offset (e.g., 2650.50 + 5 = 2655.50)
+        # We need to detect this and convert to actual price for target profit
+        
+        if tp is not None:
+            # Calculate profit offset from entry
+            price_offset_from_entry = tp - position.price_open
+            
+            # If offset is small (< 100), treat as profit target in currency
+            if abs(price_offset_from_entry) < 100:
+                # For BUY: positive offset = profit, negative offset = loss
+                # For SELL: negative offset = profit, positive offset = loss
+                # We need to convert price offset to profit offset
+                if position.type == 0:  # BUY
+                    profit_offset = price_offset_from_entry
+                else:  # SELL
+                    profit_offset = -price_offset_from_entry  # Invert for SELL
+                
+                # Target profit = current profit + profit offset
+                target_profit = position.profit + profit_offset
+                
+                # Calculate required price change for target profit
+                # For SELL: profit increases when price goes DOWN (price_current < price_open)
+                # For BUY: profit increases when price goes UP (price_current > price_open)
+                # Formula: profit = (price_current - price_open) * volume * contract_size (for BUY)
+                #          profit = (price_open - price_current) * volume * contract_size (for SELL)
+                
+                # We need to find price_current that gives us target_profit
+                if position.symbol.endswith('USD') or 'XAU' in position.symbol or 'XAG' in position.symbol:
+                    # Commodities: profit calculation
+                    # For BUY: profit = (price_current - price_open) * volume * contract_size
+                    #          price_current = price_open + (profit / (volume * contract_size))
+                    # For SELL: profit = (price_open - price_current) * volume * contract_size
+                    #           price_current = price_open - (profit / (volume * contract_size))
+                    
+                    # Calculate price difference needed for target profit
+                    price_diff_from_profit = target_profit / (position.volume * contract_size)
+                    
+                    if position.type == 0:  # BUY
+                        # For BUY: higher price = more profit
+                        tp = position.price_open + price_diff_from_profit
+                    else:  # SELL
+                        # For SELL: lower price = more profit (inverse relationship)
+                        # If target_profit is positive, we need price to go DOWN (subtract)
+                        # If target_profit is negative (loss), we need price to go UP (subtract negative = add)
+                        tp = position.price_open - price_diff_from_profit
+                else:
+                    # Forex: account for point size
+                    price_diff = (target_profit * point) / (position.volume * contract_size)
+                    
+                    if position.type == 0:  # BUY
+                        tp = position.price_open + price_diff
+                    else:  # SELL
+                        tp = position.price_open - price_diff
+                
+                # Validate TP meets MT5 minimum stop level requirements
+                stops_level = symbol_info.trade_stops_level
+                current_price = position.price_current
+                
+                # Calculate distance from current price in points
+                distance_points = abs(tp - current_price) / point
+                
+                if distance_points < stops_level:
+                    logger.warning(f"TP too close to current price: distance={distance_points} points, required={stops_level} points")
+                    # Adjust TP to meet minimum distance
+                    if position.type == 0:  # BUY
+                        tp = current_price + (stops_level * point)
+                    else:  # SELL
+                        tp = current_price - (stops_level * point)
+                    logger.info(f"Adjusted TP to meet minimum distance: new_tp={tp}")
+                
+                logger.info(f"Converted profit-based TP: price_offset_from_entry={price_offset_from_entry}, profit_offset={-price_offset_from_entry if position.type == 1 else profit_offset}, target_profit={target_profit}, price_diff={price_diff_from_profit}, final_tp={tp}, distance_points={distance_points}, stops_level={stops_level}")
+        
+        if sl is not None:
+            # SL is always treated as absolute price level, no profit-based calculation
+            # Just validate it meets MT5 minimum stop level requirements
+            if symbol_info:
+                stops_level = symbol_info.trade_stops_level
+                current_price = position.price_current
+                
+                # Calculate distance from current price in points
+                distance_points = abs(sl - current_price) / point
+                
+                if distance_points < stops_level:
+                    logger.warning(f"SL too close to current price: distance={distance_points} points, required={stops_level} points")
+                    # Adjust SL to meet minimum distance
+                    if position.type == 0:  # BUY
+                        sl = current_price - (stops_level * point)
+                    else:  # SELL
+                        sl = current_price + (stops_level * point)
+                    logger.info(f"Adjusted SL to meet minimum distance: new_sl={sl}")
+                
+                logger.info(f"SL set to absolute price: sl={sl}, distance_points={distance_points}, stops_level={stops_level}")
+    else:
+        logger.warning(f"Could not get symbol info for {position.symbol}, using values as-is")
     
     if not is_trading_live:
         # Market is closed, schedule the SL/TP modification action
@@ -2411,7 +2523,10 @@ def api_modify_position(account_id: str, ticket: int, request: dict = None, user
         return {"ok": True, "ticket": ticket, "message": f"Market closed. Scheduled SL/TP modification for {ticket} when market reopens.", "action_id": action_id}
     else:
         # Market is live, modify SL/TP immediately
+        logger.info(f"Calling modify_sl_tp with final values: ticket={ticket}, sl={sl}, tp={tp}")
         result = modify_sl_tp(account_id, broker, ticket, sl, tp)
+        logger.info(f"modify_sl_tp result: success={result.get('success')}, error={result.get('error')}")
+        
         if result['success']:
             # Store in database for persistence across display mode changes
             if USE_POOL:
