@@ -967,7 +967,6 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
       return new Date(timeB) - new Date(timeA) // Most recent first
     })
 
-  const totalProfit = trades.reduce((sum, trade) => sum + (trade.profit || 0), 0)
   const [isPaused, setIsPaused] = useState(false)
 
   const handleVolumeUp = () => {
@@ -1081,6 +1080,10 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
   const buyPrice = buyTrades.length > 0 
     ? (buyTrades[0].price_current || buyTrades[0].price_open)?.toFixed(2) 
     : livePrice?.toFixed(2) || '0.00'
+
+  // Calculate total volume and profit/loss from all open trades
+  const totalVolume = trades.reduce((sum, trade) => sum + (trade.volume || 0), 0)
+  const totalProfit = trades.reduce((sum, trade) => sum + (trade.profit || 0), 0)
 
   // Expose trade handlers and prices separately to avoid dependency issues
   useEffect(() => {
@@ -1943,8 +1946,20 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
             </div>
           )}
 
-          {/* Price Box - Current Live Price */}
-          <div className="price-box">{livePrice.toFixed(2)}</div>
+          {/* Price Box - Current Live Price with Volume and Profit */}
+          <div className="price-box-container">
+            <div className="price-stats">
+              <span className="price-stat-label">Volume:</span>
+              <span className="price-stat-value">{totalVolume.toFixed(2)}</span>
+            </div>
+            <div className="price-box">{livePrice.toFixed(2)}</div>
+            <div className="price-stats">
+              <span className="price-stat-label">Profit:</span>
+              <span className={`price-stat-value ${totalProfit >= 0 ? 'profit-positive' : 'profit-negative'}`}>
+                {totalProfit >= 0 ? '+' : ''}{totalProfit.toFixed(2)}
+              </span>
+            </div>
+          </div>
 
           {/* SELL Trades - Below Price Box */}
           {sellTrades.length === 0 ? (

@@ -726,6 +726,7 @@ function FloatingCharts({ accountId, activeTab }) {
                 accountId={accountId}
                 symbol={String(chart.symbol || 'XAUUSD')}
                 theme="dark"
+                fullscreen={chart.isFullscreen}
               />
             ) : (
               <Chart

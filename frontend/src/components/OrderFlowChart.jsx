@@ -129,18 +129,6 @@ function OrderFlowChart({ accountId, symbol = 'XAUUSD', theme = 'dark' }) {
     const ctx = canvas.getContext('2d')
     const dpr = window.devicePixelRatio || 1
     
-    const resizeCanvas = () => {
-      const rect = canvas.getBoundingClientRect()
-      canvas.width = rect.width * dpr
-      canvas.height = rect.height * dpr
-      ctx.scale(dpr, dpr)
-      canvas.style.width = rect.width + 'px'
-      canvas.style.height = rect.height + 'px'
-    }
-
-    resizeCanvas()
-    window.addEventListener('resize', resizeCanvas)
-
     const drawOrderFlow = () => {
       const width = canvas.width / dpr
       const height = canvas.height / dpr
@@ -151,6 +139,19 @@ function OrderFlowChart({ accountId, symbol = 'XAUUSD', theme = 'dark' }) {
       // Use full width for footprint chart (DOM not needed for MT5/cTrader)
       drawFootprintChart(ctx, 0, 0, width, height)
     }
+    
+    const resizeCanvas = () => {
+      const rect = canvas.getBoundingClientRect()
+      canvas.width = rect.width * dpr
+      canvas.height = rect.height * dpr
+      ctx.scale(dpr, dpr)
+      canvas.style.width = rect.width + 'px'
+      canvas.style.height = rect.height + 'px'
+      drawOrderFlow()
+    }
+
+    resizeCanvas()
+    window.addEventListener('resize', resizeCanvas)
 
     const drawDOM = (ctx, x, y, width, height) => {
       ctx.save()
@@ -428,7 +429,7 @@ function OrderFlowChart({ accountId, symbol = 'XAUUSD', theme = 'dark' }) {
     return () => {
       window.removeEventListener('resize', resizeCanvas)
     }
-  }, [orderFlowData, theme, isLoading, error])
+  }, [orderFlowData, theme, isLoading, error, fullscreen])
 
   return (
     <div style={{ 

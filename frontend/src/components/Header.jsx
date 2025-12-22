@@ -128,6 +128,19 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
     }
   }
 
+  const handleLogoClick = async () => {
+    if (!currentAccount) return
+    if (isTrading && !isPaused) {
+      return
+    }
+    try {
+      await api.start(currentAccount.id)
+      if (onRefresh) onRefresh()
+    } catch (error) {
+      console.error('Failed to start bot:', error)
+    }
+  }
+
   const handleDeleteAccount = async (accountId, e) => {
     e.preventDefault()
     e.stopPropagation()
@@ -200,8 +213,28 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
     <div className={`header-wrapper ${isSmallScreen ? 'small-screen' : ''}`}>
       {/* Logo positioned outside header on small screens */}
       <div className={`header-logo-absolute ${isSmallScreen ? 'visible' : ''} ${isFullscreenChart && isSmallScreen ? 'fullscreen-chart' : ''} ${activeTab === 'Charts' && isSmallScreen ? 'charts-page' : ''}`}>
-        <div className="brand-dot" />
-        <h1>XADXAI</h1>
+        <div 
+          className="logo-control-wrapper"
+          style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+        >
+          <div 
+            className="logo-clickable"
+            onClick={handleLogoClick}
+            style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
+          >
+            <div className={`brand-dot ${isTrading && !isPaused ? 'trading-active' : ''}`} />
+            <h1>XADXAI</h1>
+          </div>
+          {isTrading && !isPaused && (
+            <button
+              className="logo-pause-btn"
+              onClick={handlePause}
+              title="Pause trading"
+            >
+              ⏸
+            </button>
+          )}
+        </div>
       </div>
       
       {/* Account controls positioned outside header on small screens */}
@@ -385,10 +418,28 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
       <header className={`topbar ${isSmallScreen ? 'small-screen' : ''}`}>
         <div className="topbar-left">
           {!isSmallScreen && (
-            <>
-              <div className="brand-dot" />
-              <h1>XADXAI</h1>
-            </>
+            <div 
+              className="logo-control-wrapper"
+              style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+            >
+              <div 
+                className="logo-clickable"
+                onClick={handleLogoClick}
+                style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
+              >
+                <div className={`brand-dot ${isTrading && !isPaused ? 'trading-active' : ''}`} />
+                <h1>XADXAI</h1>
+              </div>
+              {isTrading && !isPaused && (
+                <button
+                  className="logo-pause-btn"
+                  onClick={handlePause}
+                  title="Pause trading"
+                >
+                  ⏸
+                </button>
+              )}
+            </div>
           )}
           <div className="nav-tabs">
             <button 
@@ -425,29 +476,6 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
         </div>
         
         <div className="topbar-center">
-          <div className="bot-control-buttons">
-            <button 
-              className={`control-btn start-btn ${isTrading ? 'active' : ''}`}
-              onClick={handleStart}
-              disabled={isTrading}
-            >
-              START
-            </button>
-            <button 
-              className={`control-btn pause-btn ${isPaused ? 'active' : ''}`}
-              onClick={handlePause}
-              disabled={!isTrading || isPaused}
-            >
-              ⏸
-            </button>
-            <button 
-              className={`control-btn stop-btn ${!isTrading ? 'active' : ''}`}
-              onClick={handleStop}
-              disabled={!isTrading}
-            >
-              STOP
-            </button>
-          </div>
         </div>
         
         <div className="topbar-right">
@@ -581,31 +609,6 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
           )}
         </div>
       </header>
-      <div className={`bot-control-buttons-mobile ${isSmallScreen ? 'visible' : ''} ${isFullscreenChart && isSmallScreen ? 'fullscreen-chart' : ''}`}>
-        <div className="bot-control-buttons">
-          <button 
-            className={`control-btn start-btn ${isTrading ? 'active' : ''}`}
-            onClick={handleStart}
-            disabled={isTrading}
-          >
-            START
-          </button>
-          <button 
-            className={`control-btn pause-btn ${isPaused ? 'active' : ''}`}
-            onClick={handlePause}
-            disabled={!isTrading || isPaused}
-          >
-            ⏸
-          </button>
-          <button 
-            className={`control-btn stop-btn ${!isTrading ? 'active' : ''}`}
-            onClick={handleStop}
-            disabled={!isTrading}
-          >
-            STOP
-          </button>
-        </div>
-      </div>
       
       {/* Connect Account Modal */}
       {showConnectAccount && (

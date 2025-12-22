@@ -1875,6 +1875,7 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                   accountId={accountId}
                   symbol={String(chart.symbol || 'XAUUSD')}
                   theme={chartThemes[chart.id] || 'dark'}
+                  fullscreen={chart.isFullscreen}
                 />
               ) : (
                 <Chart
