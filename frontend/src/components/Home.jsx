@@ -215,7 +215,10 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     const ticket = trade.ticket
     const currentValue = getSlTpValue(trade, field)
     
-    console.log(`handleSlTpEdit called: field=${field}, newValue=${newValue}, currentValue=${currentValue}, displayMode=${slTpDisplayMode}, isAbsolutePrice=${isAbsolutePrice}`)
+    console.log(`[DEBUG] handleSlTpEdit called:`)
+    console.log(`  - Trade: ${trade.direction} ticket=${ticket}, price_open=${trade.price_open}, volume=${trade.volume}`)
+    console.log(`  - Field: ${field}, newValue="${newValue}", currentValue=${currentValue}`)
+    console.log(`  - displayMode=${slTpDisplayMode}, isAbsolutePrice=${isAbsolutePrice}`)
     
     // Parse the new value based on display mode
     let newPrice = null
@@ -239,12 +242,28 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
           const contractSize = 100
           const priceDiff = currencyValue / ((trade.volume || 0.01) * contractSize)
           
-          if (trade.direction === 'BUY') {
-            newPrice = trade.price_open + priceDiff
+          // TP and SL have opposite directions
+          if (field === 'tp') {
+            // Take Profit: profit is in the direction of the trade
+            if (trade.direction === 'BUY') {
+              newPrice = trade.price_open + priceDiff  // BUY TP is above open price
+            } else {
+              newPrice = trade.price_open - priceDiff  // SELL TP is below open price
+            }
           } else {
-            newPrice = trade.price_open - priceDiff
+            // Stop Loss: loss is opposite to the direction of the trade
+            if (trade.direction === 'BUY') {
+              newPrice = trade.price_open - priceDiff  // BUY SL is below open price
+            } else {
+              newPrice = trade.price_open + priceDiff  // SELL SL is above open price
+            }
           }
-          console.log(`Currency mode: currencyValue=${currencyValue}, priceDiff=${priceDiff}, newPrice=${newPrice}`)
+          console.log(`[DEBUG] Currency mode calculation:`)
+          console.log(`  - currencyValue=${currencyValue}`)
+          console.log(`  - contractSize=100, volume=${trade.volume}`)
+          console.log(`  - priceDiff=${priceDiff}`)
+          console.log(`  - price_open=${trade.price_open}`)
+          console.log(`  - Calculated newPrice=${newPrice}`)
         }
       } else {
         // In price mode: interpret as absolute price level

@@ -2341,6 +2341,138 @@ def api_close_profitable_sells(account_id: str, user=Depends(authenticate)):
     return {"ok": True, "closed": closed, "total": len(profitable_sells), "errors": errors if errors else None}
 
 
+@app.post("/api/accounts/{account_id}/close_losing_buys")
+def api_close_losing_buys(account_id: str, user=Depends(authenticate)):
+    """Close only losing buy positions."""
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    # Get all positions and filter for losing BUYs
+    positions = broker.get_positions()
+    closed = 0
+    errors = []
+    losing_buys = [p for p in positions if p.type == 0 and p.profit < 0]
+    
+    for position in losing_buys:
+        result = broker.close_position(position.ticket)
+        # Check if result is OrderResult object or dict
+        if hasattr(result, 'success'):
+            if result.success:
+                closed += 1
+            else:
+                errors.append(f"Ticket {position.ticket}: {result.error or 'Unknown error'}")
+        elif isinstance(result, dict) and result.get('success'):
+            closed += 1
+        else:
+            error_msg = result.get('error', 'Unknown error') if isinstance(result, dict) else str(result)
+            errors.append(f"Ticket {position.ticket}: {error_msg}")
+    
+    if errors:
+        logger.warning(f"Closed {closed}/{len(losing_buys)} losing BUY positions with errors: {errors}")
+    
+    return {"ok": True, "closed": closed, "total": len(losing_buys), "errors": errors if errors else None}
+
+
+@app.post("/api/accounts/{account_id}/close_losing_sells")
+def api_close_losing_sells(account_id: str, user=Depends(authenticate)):
+    """Close only losing sell positions."""
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    # Get all positions and filter for losing SELLs
+    positions = broker.get_positions()
+    closed = 0
+    errors = []
+    losing_sells = [p for p in positions if p.type == 1 and p.profit < 0]
+    
+    for position in losing_sells:
+        result = broker.close_position(position.ticket)
+        # Check if result is OrderResult object or dict
+        if hasattr(result, 'success'):
+            if result.success:
+                closed += 1
+            else:
+                errors.append(f"Ticket {position.ticket}: {result.error or 'Unknown error'}")
+        elif isinstance(result, dict) and result.get('success'):
+            closed += 1
+        else:
+            error_msg = result.get('error', 'Unknown error') if isinstance(result, dict) else str(result)
+            errors.append(f"Ticket {position.ticket}: {error_msg}")
+    
+    if errors:
+        logger.warning(f"Closed {closed}/{len(losing_sells)} losing SELL positions with errors: {errors}")
+    
+    return {"ok": True, "closed": closed, "total": len(losing_sells), "errors": errors if errors else None}
+
+
+@app.post("/api/accounts/{account_id}/close_profitable_all")
+def api_close_profitable_all(account_id: str, user=Depends(authenticate)):
+    """Close all profitable positions."""
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    # Get all positions and filter for profitable
+    positions = broker.get_positions()
+    closed = 0
+    errors = []
+    profitable_positions = [p for p in positions if p.profit > 0]
+    
+    for position in profitable_positions:
+        result = broker.close_position(position.ticket)
+        # Check if result is OrderResult object or dict
+        if hasattr(result, 'success'):
+            if result.success:
+                closed += 1
+            else:
+                errors.append(f"Ticket {position.ticket}: {result.error or 'Unknown error'}")
+        elif isinstance(result, dict) and result.get('success'):
+            closed += 1
+        else:
+            error_msg = result.get('error', 'Unknown error') if isinstance(result, dict) else str(result)
+            errors.append(f"Ticket {position.ticket}: {error_msg}")
+    
+    if errors:
+        logger.warning(f"Closed {closed}/{len(profitable_positions)} profitable positions with errors: {errors}")
+    
+    return {"ok": True, "closed": closed, "total": len(profitable_positions), "errors": errors if errors else None}
+
+
+@app.post("/api/accounts/{account_id}/close_losing_all")
+def api_close_losing_all(account_id: str, user=Depends(authenticate)):
+    """Close all losing positions."""
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    # Get all positions and filter for losing
+    positions = broker.get_positions()
+    closed = 0
+    errors = []
+    losing_positions = [p for p in positions if p.profit < 0]
+    
+    for position in losing_positions:
+        result = broker.close_position(position.ticket)
+        # Check if result is OrderResult object or dict
+        if hasattr(result, 'success'):
+            if result.success:
+                closed += 1
+            else:
+                errors.append(f"Ticket {position.ticket}: {result.error or 'Unknown error'}")
+        elif isinstance(result, dict) and result.get('success'):
+            closed += 1
+        else:
+            error_msg = result.get('error', 'Unknown error') if isinstance(result, dict) else str(result)
+            errors.append(f"Ticket {position.ticket}: {error_msg}")
+    
+    if errors:
+        logger.warning(f"Closed {closed}/{len(losing_positions)} losing positions with errors: {errors}")
+    
+    return {"ok": True, "closed": closed, "total": len(losing_positions), "errors": errors if errors else None}
+
+
 @app.post("/api/accounts/{account_id}/remove_all_sl_tp")
 def api_remove_all_sl_tp(account_id: str, user=Depends(authenticate)):
     """Remove all TP/SL from all open positions."""
@@ -2496,116 +2628,14 @@ def api_modify_position(account_id: str, ticket: int, request: dict = None, user
         contract_size = symbol_info.trade_contract_size
         point = symbol_info.point
         
-        # Convert profit-based TP/SL to price levels
-        # Frontend sends: entry_price + profit_offset (e.g., 2650.50 + 5 = 2655.50)
-        # We need to detect this and convert to actual price for target profit
+        # Frontend now sends absolute price levels directly
+        # No conversion needed - just validate and use the price as-is
         
         if tp is not None and tp != 0:
-            # Skip calculation if tp=0 (user wants to remove TP)
-            # Frontend sends: entry_price + profit_offset (e.g., 4437.95 + 5 = 4442.95)
-            # We need to extract profit_offset and calculate the price that gives that profit
-            price_offset_from_entry = tp - position.price_open
-            
-            # If offset is small (< 100), treat as profit offset in currency
-            if abs(price_offset_from_entry) < 100:
-                # profit_offset is the desired profit amount (e.g., +5 means +£5 profit)
-                profit_offset = price_offset_from_entry
-                
-                # Calculate target profit: current profit + desired profit offset
-                target_profit = position.profit + profit_offset
-                
-                logger.info(f"TP calculation: entry={position.price_open}, tp_input={tp}, profit_offset={profit_offset}, current_profit={position.profit}, target_profit={target_profit}")
-                
-                # Calculate price needed to reach target profit
-                # Formula: profit = (price - entry) * volume * contract_size (BUY)
-                #          profit = (entry - price) * volume * contract_size (SELL)
-                # Rearranged: price = entry + (profit / (volume * contract_size)) (BUY)
-                #             price = entry - (profit / (volume * contract_size)) (SELL)
-                
-                price_diff_from_profit = target_profit / (position.volume * contract_size)
-                
-                if position.type == 0:  # BUY
-                    tp = position.price_open + price_diff_from_profit
-                else:  # SELL
-                    tp = position.price_open - price_diff_from_profit
-                
-                # Validate TP meets MT5 minimum stop level requirements
-                stops_level = symbol_info.trade_stops_level
-                current_price = position.price_current
-                
-                # Calculate distance from current price in points
-                distance_points = abs(tp - current_price) / point
-                
-                # Validate TP direction is correct
-                if position.type == 0:  # BUY
-                    if tp <= current_price:
-                        logger.warning(f"BUY TP should be above current price: tp={tp}, current={current_price}")
-                        tp = current_price + (stops_level * point if stops_level > 0 else 10 * point)
-                else:  # SELL
-                    if tp >= current_price:
-                        logger.warning(f"SELL TP should be below current price: tp={tp}, current={current_price}")
-                        tp = current_price - (stops_level * point if stops_level > 0 else 10 * point)
-                
-                if distance_points < stops_level and stops_level > 0:
-                    logger.warning(f"TP too close to current price: distance={distance_points} points, required={stops_level} points")
-                    if position.type == 0:  # BUY
-                        tp = current_price + (stops_level * point)
-                    else:  # SELL
-                        tp = current_price - (stops_level * point)
-                    logger.info(f"Adjusted TP to meet minimum distance: new_tp={tp}")
-                
-                logger.info(f"Final TP: tp={tp}, price_diff={price_diff_from_profit}, distance_from_current={tp-current_price:.2f}, distance_points={distance_points:.0f}")
+            logger.info(f"Received TP modification request for ticket {ticket}: tp={tp}, position profit={position.profit}, entry={position.price_open}, type={'BUY' if position.type == 0 else 'SELL'}")
         
         if sl is not None and sl != 0:
-            # Skip calculation if sl=0 (user wants to remove SL)
-            # Frontend sends: entry_price + loss_offset (e.g., 4437.95 - 20 = 4417.95)
-            # We need to extract loss_offset and calculate the price that gives that loss
-            price_offset_from_entry = sl - position.price_open
-            
-            # If offset is small (< 100), treat as loss offset in currency
-            if abs(price_offset_from_entry) < 100:
-                # loss_offset is the desired loss amount (e.g., -20 means accept -£20 loss)
-                loss_offset = price_offset_from_entry
-                
-                # Calculate target profit (will be negative for loss)
-                target_profit = position.profit + loss_offset
-                
-                logger.info(f"SL calculation: entry={position.price_open}, sl_input={sl}, loss_offset={loss_offset}, current_profit={position.profit}, target_loss={target_profit}")
-                
-                # Calculate price needed to reach target loss
-                price_diff_from_profit = target_profit / (position.volume * contract_size)
-                
-                if position.type == 0:  # BUY
-                    sl = position.price_open + price_diff_from_profit
-                else:  # SELL
-                    sl = position.price_open - price_diff_from_profit
-                
-                # Validate SL meets MT5 minimum stop level requirements
-                stops_level = symbol_info.trade_stops_level
-                current_price = position.price_current
-                
-                # Calculate distance from current price in points
-                distance_points = abs(sl - current_price) / point
-                
-                # Validate SL direction is correct
-                if position.type == 0:  # BUY
-                    if sl >= current_price:
-                        logger.warning(f"BUY SL should be below current price: sl={sl}, current={current_price}")
-                        sl = current_price - (stops_level * point if stops_level > 0 else 10 * point)
-                else:  # SELL
-                    if sl <= current_price:
-                        logger.warning(f"SELL SL should be above current price: sl={sl}, current={current_price}")
-                        sl = current_price + (stops_level * point if stops_level > 0 else 10 * point)
-                
-                if distance_points < stops_level and stops_level > 0:
-                    logger.warning(f"SL too close to current price: distance={distance_points} points, required={stops_level} points")
-                    if position.type == 0:  # BUY
-                        sl = current_price - (stops_level * point)
-                    else:  # SELL
-                        sl = current_price + (stops_level * point)
-                    logger.info(f"Adjusted SL to meet minimum distance: new_sl={sl}")
-                
-                logger.info(f"Final SL: sl={sl}, price_diff={price_diff_from_profit}, distance_from_current={sl-current_price:.2f}, distance_points={distance_points:.0f}")
+            logger.info(f"Received SL modification request for ticket {ticket}: sl={sl}, position profit={position.profit}, entry={position.price_open}, type={'BUY' if position.type == 0 else 'SELL'}")
     else:
         logger.warning(f"Could not get symbol info for {position.symbol}, using values as-is")
     

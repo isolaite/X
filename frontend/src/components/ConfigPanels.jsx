@@ -41,6 +41,14 @@ function ConfigPanels({ accountId, accountInfo, onAction }) {
 
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  
+  // Context menu state
+  const [contextMenu, setContextMenu] = useState({
+    show: false,
+    x: 0,
+    y: 0,
+    type: null // 'buys', 'sells', or 'all'
+  })
 
   const handleAction = async (actionFn, successMsg) => {
     if (!accountId) return
@@ -185,37 +193,17 @@ function ConfigPanels({ accountId, accountInfo, onAction }) {
           <button className="config-btn" onClick={handleSell} disabled={loading}>
             SELL
           </button>
-          <button 
-            className="config-btn" 
-            onClick={handleCloseBuys} 
-            onContextMenu={(e) => {
-              console.log('Right-click on Close Buys detected')
-              e.preventDefault()
-              e.stopPropagation()
-              if (!loading) {
-                handleAction(() => api.closeProfitableBuys(accountId), 'Profitable BUYs closed')
-              }
-            }}
+          <button
+            className="config-btn"
+            onClick={handleCloseBuys}
             disabled={loading}
-            title="Left-click: Close all BUYs | Right-click: Close profitable BUYs only"
-            style={{ cursor: 'pointer' }}
           >
             Close Buys
           </button>
-          <button 
-            className="config-btn" 
-            onClick={handleCloseSells} 
-            onContextMenu={(e) => {
-              console.log('Right-click on Close Sells detected')
-              e.preventDefault()
-              e.stopPropagation()
-              if (!loading) {
-                handleAction(() => api.closeProfitableSells(accountId), 'Profitable SELLs closed')
-              }
-            }}
+          <button
+            className="config-btn"
+            onClick={handleCloseSells}
             disabled={loading}
-            title="Left-click: Close all SELLs | Right-click: Close profitable SELLs only"
-            style={{ cursor: 'pointer' }}
           >
             Close Sells
           </button>
@@ -227,9 +215,9 @@ function ConfigPanels({ accountId, accountInfo, onAction }) {
           >
             Remove S/L T/P
           </button>
-          <button 
-            className="config-btn" 
-            onClick={handleCloseAll} 
+          <button
+            className="config-btn"
+            onClick={handleCloseAll}
             disabled={loading}
             style={{ borderColor: '#ef4444', color: '#ef4444' }}
           >
@@ -513,6 +501,85 @@ function ConfigPanels({ accountId, accountInfo, onAction }) {
           <button className="config-btn">MARKET REGIME</button>
         </div>
       </div>
+
+      {/* Context Menu */}
+      {contextMenu.show && (
+        <>
+          <div 
+            style={{
+              position: 'fixed',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 999
+            }}
+            onClick={() => setContextMenu({ show: false, x: 0, y: 0, type: null })}
+          />
+          <div
+            style={{
+              position: 'fixed',
+              top: contextMenu.y,
+              left: contextMenu.x,
+              backgroundColor: '#1a1d29',
+              border: '1px solid #2d3142',
+              borderRadius: '4px',
+              padding: '4px',
+              zIndex: 1000,
+              minWidth: '150px',
+              boxShadow: '0 4px 6px rgba(0, 0, 0, 0.3)'
+            }}
+          >
+            <button
+              className="config-btn"
+              style={{
+                width: '100%',
+                marginBottom: '4px',
+                fontSize: '12px',
+                padding: '8px',
+                backgroundColor: '#22c55e',
+                borderColor: '#22c55e',
+                color: 'white'
+              }}
+              onClick={async () => {
+                setContextMenu({ show: false, x: 0, y: 0, type: null })
+                if (contextMenu.type === 'buys') {
+                  await handleAction(() => api.closeProfitableBuys(accountId), 'Profitable BUYs closed')
+                } else if (contextMenu.type === 'sells') {
+                  await handleAction(() => api.closeProfitableSells(accountId), 'Profitable SELLs closed')
+                } else if (contextMenu.type === 'all') {
+                  await handleAction(() => api.closeProfitableAll(accountId), 'All profitable trades closed')
+                }
+              }}
+            >
+              Profit
+            </button>
+            <button
+              className="config-btn"
+              style={{
+                width: '100%',
+                fontSize: '12px',
+                padding: '8px',
+                backgroundColor: '#ef4444',
+                borderColor: '#ef4444',
+                color: 'white'
+              }}
+              onClick={async () => {
+                setContextMenu({ show: false, x: 0, y: 0, type: null })
+                if (contextMenu.type === 'buys') {
+                  await handleAction(() => api.closeLosingBuys(accountId), 'Losing BUYs closed')
+                } else if (contextMenu.type === 'sells') {
+                  await handleAction(() => api.closeLosingLls(accountId), 'Losing SELLs closed')
+                } else if (contextMenu.type === 'all') {
+                  await handleAction(() => api.closeLosingAll(accountId), 'All losing trades closed')
+                }
+              }}
+            >
+              Loss
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }

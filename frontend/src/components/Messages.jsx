@@ -2341,6 +2341,144 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
               <div className="actions-popup-row">
                 <button 
                   className="action-popup-btn"
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    try {
+                      const result = await api.closeProfitableAll(accountId)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Closed ${result.closed} profitable trade(s).`, 'success')
+                      }
+                      if (onRefresh) onRefresh()
+                      setShowActionsPopup(false)
+                    } catch (error) {
+                      console.error('Close profitable all error:', error)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Error: ${error.message}`, 'error')
+                      }
+                    }
+                  }}
+                  style={{ backgroundColor: '#22c55e', borderColor: '#22c55e' }}
+                >
+                  Close Profitable All
+                </button>
+                <button 
+                  className="action-popup-btn"
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    try {
+                      const result = await api.closeLosingAll(accountId)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Closed ${result.closed} losing trade(s).`, 'success')
+                      }
+                      if (onRefresh) onRefresh()
+                      setShowActionsPopup(false)
+                    } catch (error) {
+                      console.error('Close losing all error:', error)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Error: ${error.message}`, 'error')
+                      }
+                    }
+                  }}
+                  style={{ backgroundColor: '#ef4444', borderColor: '#ef4444' }}
+                >
+                  Close Losing All
+                </button>
+              </div>
+              <div className="actions-popup-row">
+                <button 
+                  className="action-popup-btn"
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    try {
+                      const result = await api.closeProfitableBuys(accountId)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Closed ${result.closed} profitable BUY(s).`, 'success')
+                      }
+                      if (onRefresh) onRefresh()
+                      setShowActionsPopup(false)
+                    } catch (error) {
+                      console.error('Close profitable buys error:', error)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Error: ${error.message}`, 'error')
+                      }
+                    }
+                  }}
+                  style={{ backgroundColor: '#22c55e', borderColor: '#22c55e' }}
+                >
+                  Close Profitable Buys
+                </button>
+                <button 
+                  className="action-popup-btn"
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    try {
+                      const result = await api.closeLosingBuys(accountId)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Closed ${result.closed} losing BUY(s).`, 'success')
+                      }
+                      if (onRefresh) onRefresh()
+                      setShowActionsPopup(false)
+                    } catch (error) {
+                      console.error('Close losing buys error:', error)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Error: ${error.message}`, 'error')
+                      }
+                    }
+                  }}
+                  style={{ backgroundColor: '#ef4444', borderColor: '#ef4444' }}
+                >
+                  Close Losing Buys
+                </button>
+              </div>
+              <div className="actions-popup-row">
+                <button 
+                  className="action-popup-btn"
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    try {
+                      const result = await api.closeProfitableSells(accountId)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Closed ${result.closed} profitable SELL(s).`, 'success')
+                      }
+                      if (onRefresh) onRefresh()
+                      setShowActionsPopup(false)
+                    } catch (error) {
+                      console.error('Close profitable sells error:', error)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Error: ${error.message}`, 'error')
+                      }
+                    }
+                  }}
+                  style={{ backgroundColor: '#22c55e', borderColor: '#22c55e' }}
+                >
+                  Close Profitable Sells
+                </button>
+                <button 
+                  className="action-popup-btn"
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    try {
+                      const result = await api.closeLosingLls(accountId)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Closed ${result.closed} losing SELL(s).`, 'success')
+                      }
+                      if (onRefresh) onRefresh()
+                      setShowActionsPopup(false)
+                    } catch (error) {
+                      console.error('Close losing sells error:', error)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Error: ${error.message}`, 'error')
+                      }
+                    }
+                  }}
+                  style={{ backgroundColor: '#ef4444', borderColor: '#ef4444' }}
+                >
+                  Close Losing Sells
+                </button>
+              </div>
+              <div className="actions-popup-row">
+                <button 
+                  className="action-popup-btn"
                   onClick={(e) => {
                     e.stopPropagation()
                     setShowScheduledActionsModal(true)
