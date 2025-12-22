@@ -2291,6 +2291,56 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
               <div className="actions-popup-row">
                 <button 
                   className="action-popup-btn"
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    try {
+                      const result = await api.removeAllSlTp(accountId)
+                      
+                      // Set all TP/SL to null in cache so they show as removed
+                      // Don't clear cache entirely - set to null so cache takes precedence over trade object
+                      setLocalSlTpCache(prev => {
+                        const updated = {}
+                        // For all existing tickets in cache, set tp and sl to null
+                        Object.keys(prev).forEach(ticket => {
+                          updated[ticket] = { tp: null, sl: null }
+                        })
+                        // Also set for any open trades that might not be in cache yet
+                        if (displayOpenTrades && Array.isArray(displayOpenTrades)) {
+                          displayOpenTrades.forEach(trade => {
+                            updated[trade.ticket] = { tp: null, sl: null }
+                          })
+                        }
+                        window.__localSlTpCache = updated
+                        window.dispatchEvent(new CustomEvent('slTpCacheUpdated'))
+                        return updated
+                      })
+                      
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Removed TP/SL from ${result.modified} position(s).`, 'success')
+                      }
+                      
+                      // Delay refresh to allow MT5 to update positions
+                      if (onRefresh) {
+                        setTimeout(() => {
+                          onRefresh()
+                        }, 2000)
+                      }
+                      setShowActionsPopup(false)
+                    } catch (error) {
+                      console.error('Remove all SL/TP error:', error)
+                      if (window.addUserMessage) {
+                        await window.addUserMessage(`Error removing TP/SL: ${error.message}`, 'error')
+                      }
+                    }
+                  }}
+                  style={{ gridColumn: 'span 2' }}
+                >
+                  Remove S/L T/P
+                </button>
+              </div>
+              <div className="actions-popup-row">
+                <button 
+                  className="action-popup-btn"
                   onClick={(e) => {
                     e.stopPropagation()
                     setShowScheduledActionsModal(true)

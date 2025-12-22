@@ -509,12 +509,39 @@ class MT5Adapter(BrokerAdapter):
                 "position": ticket,
             }
             
+            # Handle SL: if 0, omit from request to remove; if None, keep current; otherwise set new value
             if sl is not None:
-                request["sl"] = sl
+                if sl == 0:
+                    # To remove SL, omit it from request entirely
+                    pass
+                else:
+                    request["sl"] = sl
+            else:
+                # Keep current SL
+                if pos.sl and pos.sl > 0:
+                    request["sl"] = pos.sl
+            
+            # Handle TP: if 0, omit from request to remove; if None, keep current; otherwise set new value
             if tp is not None:
-                request["tp"] = tp
+                if tp == 0:
+                    # To remove TP, omit it from request entirely
+                    pass
+                else:
+                    request["tp"] = tp
+            else:
+                # Keep current TP
+                if pos.tp and pos.tp > 0:
+                    request["tp"] = pos.tp
             
             result = mt5.order_send(request)
+            
+            # Check if result is None (MT5 not initialized or other critical error)
+            if result is None:
+                last_error = mt5.last_error()
+                error_msg = f"MT5 order_send returned None. Last error: {last_error}"
+                self.logger.error(error_msg)
+                return OrderResult(success=False, error=error_msg)
+            
             if result.retcode != mt5.TRADE_RETCODE_DONE:
                 # Get detailed error message from MT5
                 error_msg = f"MT5 error {result.retcode}: {result.comment or 'Unknown error'}"

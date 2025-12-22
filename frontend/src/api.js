@@ -76,7 +76,10 @@ export const api = {
   sell: (id) => request(`/api/accounts/${encodeURIComponent(id)}/sell`, { method: "POST" }),
   closeBuys: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_buys`, { method: "POST" }),
   closeSells: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_sells`, { method: "POST" }),
+  closeProfitableBuys: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_profitable_buys`, { method: "POST" }),
+  closeProfitableSells: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_profitable_sells`, { method: "POST" }),
   closeAll: (id) => request(`/api/accounts/${encodeURIComponent(id)}/close_all`, { method: "POST" }),
+  removeAllSlTp: (id) => request(`/api/accounts/${encodeURIComponent(id)}/remove_all_sl_tp`, { method: "POST" }),
   modifyPosition: async (id, ticket, options = {}) => {
     try {
       return await request(`/api/accounts/${encodeURIComponent(id)}/modify_position/${encodeURIComponent(ticket)}`, {

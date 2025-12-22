@@ -185,11 +185,47 @@ function ConfigPanels({ accountId, accountInfo, onAction }) {
           <button className="config-btn" onClick={handleSell} disabled={loading}>
             SELL
           </button>
-          <button className="config-btn" onClick={handleCloseBuys} disabled={loading}>
+          <button 
+            className="config-btn" 
+            onClick={handleCloseBuys} 
+            onContextMenu={(e) => {
+              console.log('Right-click on Close Buys detected')
+              e.preventDefault()
+              e.stopPropagation()
+              if (!loading) {
+                handleAction(() => api.closeProfitableBuys(accountId), 'Profitable BUYs closed')
+              }
+            }}
+            disabled={loading}
+            title="Left-click: Close all BUYs | Right-click: Close profitable BUYs only"
+            style={{ cursor: 'pointer' }}
+          >
             Close Buys
           </button>
-          <button className="config-btn" onClick={handleCloseSells} disabled={loading}>
+          <button 
+            className="config-btn" 
+            onClick={handleCloseSells} 
+            onContextMenu={(e) => {
+              console.log('Right-click on Close Sells detected')
+              e.preventDefault()
+              e.stopPropagation()
+              if (!loading) {
+                handleAction(() => api.closeProfitableSells(accountId), 'Profitable SELLs closed')
+              }
+            }}
+            disabled={loading}
+            title="Left-click: Close all SELLs | Right-click: Close profitable SELLs only"
+            style={{ cursor: 'pointer' }}
+          >
             Close Sells
+          </button>
+          <button 
+            className="config-btn" 
+            onClick={() => handleAction(() => api.removeAllSlTp(accountId), 'All TP/SL removed')}
+            disabled={loading}
+            style={{ borderColor: '#f59e0b', color: '#f59e0b' }}
+          >
+            Remove S/L T/P
           </button>
           <button 
             className="config-btn" 

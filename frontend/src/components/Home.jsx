@@ -92,6 +92,56 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     return () => window.removeEventListener('slTpCacheUpdated', handleCacheUpdate)
   }, [])
   
+  // Sync cache with MT5 trade data - remove stale cached TP/SL values
+  useEffect(() => {
+    if (!trades || trades.length === 0) return
+    
+    setLocalSlTpCache(prev => {
+      const updated = { ...prev }
+      let hasChanges = false
+      
+      // For each cached ticket, check if MT5 trade has matching TP/SL
+      Object.keys(updated).forEach(ticketStr => {
+        const ticket = Number(ticketStr)
+        const trade = trades.find(t => t.ticket === ticket)
+        
+        if (trade) {
+          // Trade exists in MT5, sync cache with MT5 values
+          const cachedTp = updated[ticketStr]?.tp
+          const cachedSl = updated[ticketStr]?.sl
+          const mt5Tp = trade.tp
+          const mt5Sl = trade.sl
+          
+          // If cache has TP but MT5 doesn't, remove from cache
+          if (cachedTp !== null && cachedTp !== undefined && (!mt5Tp || mt5Tp === 0)) {
+            if (!updated[ticketStr]) updated[ticketStr] = {}
+            updated[ticketStr].tp = null
+            hasChanges = true
+          }
+          
+          // If cache has SL but MT5 doesn't, remove from cache
+          if (cachedSl !== null && cachedSl !== undefined && (!mt5Sl || mt5Sl === 0)) {
+            if (!updated[ticketStr]) updated[ticketStr] = {}
+            updated[ticketStr].sl = null
+            hasChanges = true
+          }
+        } else {
+          // Trade doesn't exist in MT5 anymore, remove from cache
+          delete updated[ticketStr]
+          hasChanges = true
+        }
+      })
+      
+      if (hasChanges) {
+        window.__localSlTpCache = updated
+        window.dispatchEvent(new CustomEvent('slTpCacheUpdated'))
+        return updated
+      }
+      
+      return prev
+    })
+  }, [trades])
+  
   // Helper function to calculate price equivalent of $5
   const getPriceEquivalent = (trade, amount = 5) => {
     const volume = trade.volume || 0.01
@@ -144,45 +194,64 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     // Only return null if value is truly undefined/null, not if it's 0 (0 is a valid price)
     if (value === undefined || value === null) return null
     
+    // Ensure value is a number
+    const numValue = typeof value === 'string' ? parseFloat(value) : value
+    
     if (displayMode === 'currency') {
       // Calculate currency difference
       const priceDiff = trade.direction === 'BUY' 
-        ? (value - trade.price_open) 
-        : (trade.price_open - value)
+        ? (numValue - trade.price_open) 
+        : (trade.price_open - numValue)
       const currencyValue = priceDiff * (trade.volume || 0.01) * 100 // Assuming 100 is the contract size multiplier
       return currencyValue >= 0 ? `+${currencyValue.toFixed(2)}` : currencyValue.toFixed(2)
     } else {
       // Show as price
-      return value.toFixed(2)
+      return numValue.toFixed(2)
     }
   }
   
   // Helper function to handle S/L or T/P edit
-  const handleSlTpEdit = async (trade, field, newValue, isTradingLive, skipDuplicateCheck = false) => {
+  const handleSlTpEdit = async (trade, field, newValue, isTradingLive, skipDuplicateCheck = false, isAbsolutePrice = false) => {
     const ticket = trade.ticket
-    const currentValue = getSlTpValue(trade, field) // Use cached value if available
+    const currentValue = getSlTpValue(trade, field)
     
-    console.log(`handleSlTpEdit called: field=${field}, newValue=${newValue}, currentValue=${currentValue}, trade.price_open=${trade.price_open}`)
+    console.log(`handleSlTpEdit called: field=${field}, newValue=${newValue}, currentValue=${currentValue}, displayMode=${slTpDisplayMode}, isAbsolutePrice=${isAbsolutePrice}`)
     
-    // Parse the new value
+    // Parse the new value based on display mode
     let newPrice = null
     if (newValue && newValue.trim() !== '') {
       const trimmedValue = newValue.trim()
       
-      // Check if value starts with + or - (relative to entry price)
-      if (trimmedValue.startsWith('+') || trimmedValue.startsWith('-')) {
-        // Relative price difference
-        const priceDiff = parseFloat(trimmedValue)
-        if (!isNaN(priceDiff)) {
-          newPrice = trade.price_open + priceDiff
-          console.log(`Parsed relative value: priceDiff=${priceDiff}, newPrice=${newPrice}`)
+      // Check if user entered '0' to remove TP/SL
+      if (trimmedValue === '0') {
+        newPrice = 0 // Will be sent as null to backend to remove TP/SL
+        console.log(`User entered 0 to remove ${field}`)
+      } else if (isAbsolutePrice) {
+        // Value is already a calculated absolute price (from right-click), use as-is
+        newPrice = parseFloat(trimmedValue)
+        console.log(`Absolute price mode: newPrice=${newPrice}`)
+      } else if (slTpDisplayMode === 'currency') {
+        // In currency mode: interpret as profit/loss amount
+        // 5 or +5 means +$5 profit, -5 means -$5 (loss)
+        const currencyValue = parseFloat(trimmedValue)
+        if (!isNaN(currencyValue)) {
+          // Convert currency to price
+          const contractSize = 100
+          const priceDiff = currencyValue / ((trade.volume || 0.01) * contractSize)
+          
+          if (trade.direction === 'BUY') {
+            newPrice = trade.price_open + priceDiff
+          } else {
+            newPrice = trade.price_open - priceDiff
+          }
+          console.log(`Currency mode: currencyValue=${currencyValue}, priceDiff=${priceDiff}, newPrice=${newPrice}`)
         }
       } else {
-        // Absolute price level
+        // In price mode: interpret as absolute price level
         const absolutePrice = parseFloat(trimmedValue)
         if (!isNaN(absolutePrice)) {
           newPrice = absolutePrice
-          console.log(`Parsed absolute value: newPrice=${newPrice}`)
+          console.log(`Price mode: absolutePrice=${absolutePrice}`)
         }
       }
     }
@@ -211,19 +280,32 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     try {
       // Always use modifyPosition - it works whether trading is live or not
       // The backend will handle scheduling if needed
-      const sl = field === 'sl' ? newPrice : (getSlTpValue(trade, 'sl') || null)
-      const tp = field === 'tp' ? newPrice : (getSlTpValue(trade, 'tp') || null)
-      await api.modifyPosition(accountId, ticket, { sl, tp })
+      // Send 0 to backend to remove TP/SL (backend converts 0 to omit from MT5 request)
+      const slValue = field === 'sl' ? newPrice : (getSlTpValue(trade, 'sl') || null)
+      const tpValue = field === 'tp' ? newPrice : (getSlTpValue(trade, 'tp') || null)
+      await api.modifyPosition(accountId, ticket, { sl: slValue, tp: tpValue })
       
-      // Update local cache immediately so the value stays visible
+      // Update local cache immediately
       setLocalSlTpCache(prev => {
-        const updated = {
-          ...prev,
-          [ticket]: {
-            ...prev[ticket],
+        const updated = { ...prev }
+        
+        if (newPrice === 0) {
+          // Remove the field from cache when set to 0
+          if (updated[ticket]) {
+            delete updated[ticket][field]
+            // If no fields left for this ticket, remove the ticket entry
+            if (Object.keys(updated[ticket]).length === 0) {
+              delete updated[ticket]
+            }
+          }
+        } else {
+          // Set the new value
+          updated[ticket] = {
+            ...updated[ticket],
             [field]: newPrice
           }
         }
+        
         // Update global cache and notify other components
         window.__localSlTpCache = updated
         window.dispatchEvent(new CustomEvent('slTpCacheUpdated'))
@@ -584,12 +666,83 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     }
   }
 
+  const handleCloseProfitableBuys = async () => {
+    try {
+      const result = await api.closeProfitableBuys(accountId)
+      if (window.addUserMessage) {
+        await window.addUserMessage(`Closed ${result.closed} profitable BUY position(s).`, 'success')
+      }
+      if (onRefresh) onRefresh()
+    } catch (error) {
+      console.error('Close profitable buys error:', error)
+      if (window.addUserMessage) {
+        await window.addUserMessage(`Error closing profitable BUYs: ${error.message}`, 'error')
+      }
+    }
+  }
+
   const handleCloseSells = async () => {
     try {
       await api.closeSells(accountId)
       if (onRefresh) onRefresh()
     } catch (error) {
       console.error('Close sells error:', error)
+    }
+  }
+
+  const handleCloseProfitableSells = async () => {
+    try {
+      const result = await api.closeProfitableSells(accountId)
+      if (window.addUserMessage) {
+        await window.addUserMessage(`Closed ${result.closed} profitable SELL position(s).`, 'success')
+      }
+      if (onRefresh) onRefresh()
+    } catch (error) {
+      console.error('Close profitable sells error:', error)
+      if (window.addUserMessage) {
+        await window.addUserMessage(`Error closing profitable SELLs: ${error.message}`, 'error')
+      }
+    }
+  }
+
+  const handleRemoveAllSlTp = async () => {
+    try {
+      const result = await api.removeAllSlTp(accountId)
+      
+      // Set all TP/SL to null in cache so they show as removed
+      // Don't clear cache entirely - set to null so cache takes precedence over trade object
+      setLocalSlTpCache(prev => {
+        const updated = {}
+        // For all existing tickets in cache, set tp and sl to null
+        Object.keys(prev).forEach(ticket => {
+          updated[ticket] = { tp: null, sl: null }
+        })
+        // Also set for any trades that might not be in cache yet
+        if (trades && Array.isArray(trades)) {
+          trades.forEach(trade => {
+            updated[trade.ticket] = { tp: null, sl: null }
+          })
+        }
+        window.__localSlTpCache = updated
+        window.dispatchEvent(new CustomEvent('slTpCacheUpdated'))
+        return updated
+      })
+      
+      if (window.addUserMessage) {
+        await window.addUserMessage(`Removed TP/SL from ${result.modified} position(s).`, 'success')
+      }
+      
+      // Delay refresh to allow MT5 to update positions
+      if (onRefresh) {
+        setTimeout(() => {
+          onRefresh()
+        }, 2000)
+      }
+    } catch (error) {
+      console.error('Remove all SL/TP error:', error)
+      if (window.addUserMessage) {
+        await window.addUserMessage(`Error removing TP/SL: ${error.message}`, 'error')
+      }
     }
   }
 
@@ -1314,34 +1467,16 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                           }}
                           onBlur={(e) => {
                             e.stopPropagation()
-                            // Add a delay to prevent immediate blur when input is first created
-                            // This is especially important when popup is open
-                            const inputElement = e.target
-                            setTimeout(() => {
-                              // Check if input still exists and is not focused
-                              // Also check if we're clicking on another input/button (which is valid)
-                              const activeElement = document.activeElement
-                              const isClickingOnInteractive = activeElement && (
-                                activeElement.tagName === 'INPUT' || 
-                                activeElement.tagName === 'BUTTON' ||
-                                activeElement.closest('input') ||
-                                activeElement.closest('button')
-                              )
-                              
-                              if (!inputElement || (document.activeElement !== inputElement && !isClickingOnInteractive)) {
-                                const value = inputElement.value.trim()
-                                if (value === '') {
-                                  // If empty, exit edit mode without changing
-                                  setEditingSlTp(prev => {
-                                    const newState = { ...prev }
-                                    delete newState[trade.ticket]
-                                    return newState
-                                  })
-                                } else {
-                                  handleSlTpEdit(trade, 'tp', value, isTradingLive)
-                                }
-                              }
-                            }, 150)
+                            const value = e.target.value.trim()
+                            if (value === '') {
+                              setEditingSlTp(prev => {
+                                const newState = { ...prev }
+                                delete newState[trade.ticket]
+                                return newState
+                              })
+                            } else {
+                              handleSlTpEdit(trade, 'tp', value, isTradingLive)
+                            }
                           }}
                           onClick={(e) => {
                             e.stopPropagation()
@@ -1358,14 +1493,22 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                             e.stopPropagation()
                             if (e.key === 'Enter') {
                               e.preventDefault()
-                              e.target.blur() // Trigger blur which will validate and save
+                              const value = e.target.value.trim()
+                              if (value !== '') {
+                                handleSlTpEdit(trade, 'tp', value, isTradingLive)
+                              } else {
+                                setEditingSlTp(prev => {
+                                  const newState = { ...prev }
+                                  delete newState[trade.ticket]
+                                  return newState
+                                })
+                              }
                             } else if (e.key === 'Escape') {
                               setEditingSlTp(prev => {
                                 const newState = { ...prev }
                                 delete newState[trade.ticket]
                                 return newState
                               })
-                              e.target.blur()
                             }
                           }}
                           autoFocus
@@ -1444,7 +1587,7 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                             })
 
                             // Skip duplicate check for right-clicks so user can keep clicking
-                            await handleSlTpEdit(trade, 'tp', newTp.toFixed(2), isTradingLive, true)
+                            await handleSlTpEdit(trade, 'tp', newTp.toFixed(2), isTradingLive, true, true)
                             return false
                           }}
                         >
@@ -1468,34 +1611,16 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                           }}
                           onBlur={(e) => {
                             e.stopPropagation()
-                            // Add a delay to prevent immediate blur when input is first created
-                            // This is especially important when popup is open
-                            const inputElement = e.target
-                            setTimeout(() => {
-                              // Check if input still exists and is not focused
-                              // Also check if we're clicking on another input/button (which is valid)
-                              const activeElement = document.activeElement
-                              const isClickingOnInteractive = activeElement && (
-                                activeElement.tagName === 'INPUT' || 
-                                activeElement.tagName === 'BUTTON' ||
-                                activeElement.closest('input') ||
-                                activeElement.closest('button')
-                              )
-                              
-                              if (!inputElement || (document.activeElement !== inputElement && !isClickingOnInteractive)) {
-                                const value = inputElement.value.trim()
-                                if (value === '') {
-                                  // If empty, exit edit mode without changing
-                                  setEditingSlTp(prev => {
-                                    const newState = { ...prev }
-                                    delete newState[trade.ticket]
-                                    return newState
-                                  })
-                                } else {
-                                  handleSlTpEdit(trade, 'sl', value, isTradingLive)
-                                }
-                              }
-                            }, 150)
+                            const value = e.target.value.trim()
+                            if (value === '') {
+                              setEditingSlTp(prev => {
+                                const newState = { ...prev }
+                                delete newState[trade.ticket]
+                                return newState
+                              })
+                            } else {
+                              handleSlTpEdit(trade, 'sl', value, isTradingLive)
+                            }
                           }}
                           onClick={(e) => {
                             e.stopPropagation()
@@ -1512,14 +1637,22 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                             e.stopPropagation()
                             if (e.key === 'Enter') {
                               e.preventDefault()
-                              e.target.blur() // Trigger blur which will validate and save
+                              const value = e.target.value.trim()
+                              if (value !== '') {
+                                handleSlTpEdit(trade, 'sl', value, isTradingLive)
+                              } else {
+                                setEditingSlTp(prev => {
+                                  const newState = { ...prev }
+                                  delete newState[trade.ticket]
+                                  return newState
+                                })
+                              }
                             } else if (e.key === 'Escape') {
                               setEditingSlTp(prev => {
                                 const newState = { ...prev }
                                 delete newState[trade.ticket]
                                 return newState
                               })
-                              e.target.blur()
                             }
                           }}
                           autoFocus
@@ -1610,7 +1743,7 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                             })
 
                             // Skip duplicate check for right-clicks so user can keep clicking
-                            await handleSlTpEdit(trade, 'sl', newSl.toFixed(2), isTradingLive, true)
+                            await handleSlTpEdit(trade, 'sl', newSl.toFixed(2), isTradingLive, true, true)
                             return false
                           }}
                         >
@@ -1830,34 +1963,16 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                           }}
                           onBlur={(e) => {
                             e.stopPropagation()
-                            // Add a delay to prevent immediate blur when input is first created
-                            // This is especially important when popup is open
-                            const inputElement = e.target
-                            setTimeout(() => {
-                              // Check if input still exists and is not focused
-                              // Also check if we're clicking on another input/button (which is valid)
-                              const activeElement = document.activeElement
-                              const isClickingOnInteractive = activeElement && (
-                                activeElement.tagName === 'INPUT' || 
-                                activeElement.tagName === 'BUTTON' ||
-                                activeElement.closest('input') ||
-                                activeElement.closest('button')
-                              )
-                              
-                              if (!inputElement || (document.activeElement !== inputElement && !isClickingOnInteractive)) {
-                                const value = inputElement.value.trim()
-                                if (value === '') {
-                                  // If empty, exit edit mode without changing
-                                  setEditingSlTp(prev => {
-                                    const newState = { ...prev }
-                                    delete newState[trade.ticket]
-                                    return newState
-                                  })
-                                } else {
-                                  handleSlTpEdit(trade, 'tp', value, isTradingLive)
-                                }
-                              }
-                            }, 150)
+                            const value = e.target.value.trim()
+                            if (value === '') {
+                              setEditingSlTp(prev => {
+                                const newState = { ...prev }
+                                delete newState[trade.ticket]
+                                return newState
+                              })
+                            } else {
+                              handleSlTpEdit(trade, 'tp', value, isTradingLive)
+                            }
                           }}
                           onClick={(e) => {
                             e.stopPropagation()
@@ -1874,14 +1989,22 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                             e.stopPropagation()
                             if (e.key === 'Enter') {
                               e.preventDefault()
-                              e.target.blur() // Trigger blur which will validate and save
+                              const value = e.target.value.trim()
+                              if (value !== '') {
+                                handleSlTpEdit(trade, 'tp', value, isTradingLive)
+                              } else {
+                                setEditingSlTp(prev => {
+                                  const newState = { ...prev }
+                                  delete newState[trade.ticket]
+                                  return newState
+                                })
+                              }
                             } else if (e.key === 'Escape') {
                               setEditingSlTp(prev => {
                                 const newState = { ...prev }
                                 delete newState[trade.ticket]
                                 return newState
                               })
-                              e.target.blur()
                             }
                           }}
                           autoFocus
@@ -1960,7 +2083,7 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                             })
 
                             // Skip duplicate check for right-clicks so user can keep clicking
-                            await handleSlTpEdit(trade, 'tp', newTp.toFixed(2), isTradingLive, true)
+                            await handleSlTpEdit(trade, 'tp', newTp.toFixed(2), isTradingLive, true, true)
                             return false
                           }}
                         >
@@ -1984,34 +2107,16 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                           }}
                           onBlur={(e) => {
                             e.stopPropagation()
-                            // Add a delay to prevent immediate blur when input is first created
-                            // This is especially important when popup is open
-                            const inputElement = e.target
-                            setTimeout(() => {
-                              // Check if input still exists and is not focused
-                              // Also check if we're clicking on another input/button (which is valid)
-                              const activeElement = document.activeElement
-                              const isClickingOnInteractive = activeElement && (
-                                activeElement.tagName === 'INPUT' || 
-                                activeElement.tagName === 'BUTTON' ||
-                                activeElement.closest('input') ||
-                                activeElement.closest('button')
-                              )
-                              
-                              if (!inputElement || (document.activeElement !== inputElement && !isClickingOnInteractive)) {
-                                const value = inputElement.value.trim()
-                                if (value === '') {
-                                  // If empty, exit edit mode without changing
-                                  setEditingSlTp(prev => {
-                                    const newState = { ...prev }
-                                    delete newState[trade.ticket]
-                                    return newState
-                                  })
-                                } else {
-                                  handleSlTpEdit(trade, 'sl', value, isTradingLive)
-                                }
-                              }
-                            }, 150)
+                            const value = e.target.value.trim()
+                            if (value === '') {
+                              setEditingSlTp(prev => {
+                                const newState = { ...prev }
+                                delete newState[trade.ticket]
+                                return newState
+                              })
+                            } else {
+                              handleSlTpEdit(trade, 'sl', value, isTradingLive)
+                            }
                           }}
                           onClick={(e) => {
                             e.stopPropagation()
@@ -2028,14 +2133,22 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                             e.stopPropagation()
                             if (e.key === 'Enter') {
                               e.preventDefault()
-                              e.target.blur() // Trigger blur which will validate and save
+                              const value = e.target.value.trim()
+                              if (value !== '') {
+                                handleSlTpEdit(trade, 'sl', value, isTradingLive)
+                              } else {
+                                setEditingSlTp(prev => {
+                                  const newState = { ...prev }
+                                  delete newState[trade.ticket]
+                                  return newState
+                                })
+                              }
                             } else if (e.key === 'Escape') {
                               setEditingSlTp(prev => {
                                 const newState = { ...prev }
                                 delete newState[trade.ticket]
                                 return newState
                               })
-                              e.target.blur()
                             }
                           }}
                           autoFocus
@@ -2120,7 +2233,7 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                             }))
                             
                             // Skip duplicate check for right-clicks so user can keep clicking
-                            await handleSlTpEdit(trade, 'sl', newSl.toFixed(2), isTradingLive, true)
+                            await handleSlTpEdit(trade, 'sl', newSl.toFixed(2), isTradingLive, true, true)
                             return false
                           }}
                         >

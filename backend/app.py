@@ -2275,6 +2275,105 @@ def api_close_sells(account_id: str, user=Depends(authenticate)):
         raise HTTPException(status_code=500, detail=f"Failed to close SELL positions: {', '.join(result['errors'])}")
 
 
+@app.post("/api/accounts/{account_id}/close_profitable_buys")
+def api_close_profitable_buys(account_id: str, user=Depends(authenticate)):
+    """Close only profitable buy positions."""
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    # Get all positions and filter for profitable BUYs
+    positions = broker.get_positions()
+    closed = 0
+    errors = []
+    profitable_buys = [p for p in positions if p.type == 0 and p.profit > 0]
+    
+    for position in profitable_buys:
+        result = broker.close_position(position.ticket)
+        # Check if result is OrderResult object or dict
+        if hasattr(result, 'success'):
+            if result.success:
+                closed += 1
+            else:
+                errors.append(f"Ticket {position.ticket}: {result.error or 'Unknown error'}")
+        elif isinstance(result, dict) and result.get('success'):
+            closed += 1
+        else:
+            error_msg = result.get('error', 'Unknown error') if isinstance(result, dict) else str(result)
+            errors.append(f"Ticket {position.ticket}: {error_msg}")
+    
+    if errors:
+        logger.warning(f"Closed {closed}/{len(profitable_buys)} profitable BUY positions with errors: {errors}")
+    
+    return {"ok": True, "closed": closed, "total": len(profitable_buys), "errors": errors if errors else None}
+
+
+@app.post("/api/accounts/{account_id}/close_profitable_sells")
+def api_close_profitable_sells(account_id: str, user=Depends(authenticate)):
+    """Close only profitable sell positions."""
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    # Get all positions and filter for profitable SELLs
+    positions = broker.get_positions()
+    closed = 0
+    errors = []
+    profitable_sells = [p for p in positions if p.type == 1 and p.profit > 0]
+    
+    for position in profitable_sells:
+        result = broker.close_position(position.ticket)
+        # Check if result is OrderResult object or dict
+        if hasattr(result, 'success'):
+            if result.success:
+                closed += 1
+            else:
+                errors.append(f"Ticket {position.ticket}: {result.error or 'Unknown error'}")
+        elif isinstance(result, dict) and result.get('success'):
+            closed += 1
+        else:
+            error_msg = result.get('error', 'Unknown error') if isinstance(result, dict) else str(result)
+            errors.append(f"Ticket {position.ticket}: {error_msg}")
+    
+    if errors:
+        logger.warning(f"Closed {closed}/{len(profitable_sells)} profitable SELL positions with errors: {errors}")
+    
+    return {"ok": True, "closed": closed, "total": len(profitable_sells), "errors": errors if errors else None}
+
+
+@app.post("/api/accounts/{account_id}/remove_all_sl_tp")
+def api_remove_all_sl_tp(account_id: str, user=Depends(authenticate)):
+    """Remove all TP/SL from all open positions."""
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected. Please ensure the account is configured.")
+    
+    positions = broker.get_positions()
+    modified = 0
+    errors = []
+    
+    for position in positions:
+        # Only modify if position has TP or SL set
+        if position.tp or position.sl:
+            result = broker.modify_position(ticket=position.ticket, sl=0, tp=0)
+            # Check if result is OrderResult object or dict
+            if hasattr(result, 'success'):
+                if result.success:
+                    modified += 1
+                else:
+                    errors.append(f"Ticket {position.ticket}: {result.error or 'Unknown error'}")
+            elif isinstance(result, dict) and result.get('success'):
+                modified += 1
+            else:
+                error_msg = result.get('error', 'Unknown error') if isinstance(result, dict) else str(result)
+                errors.append(f"Ticket {position.ticket}: {error_msg}")
+    
+    if errors:
+        logger.warning(f"Removed TP/SL from {modified}/{len(positions)} positions with errors: {errors}")
+    
+    return {"ok": True, "modified": modified, "total": len(positions), "errors": errors if errors else None}
+
+
 @app.post("/api/accounts/{account_id}/modify_position/{ticket}")
 def api_modify_position(account_id: str, ticket: int, request: dict = None, user=Depends(authenticate)):
     """
@@ -2364,8 +2463,12 @@ def api_modify_position(account_id: str, ticket: int, request: dict = None, user
 
     # --- Handle SL/TP Modification Scenario ---
     # Both None is invalid for SL/TP modification if not closing
+    # But allow 0 values (which means remove TP/SL)
     if sl is None and tp is None:
         raise HTTPException(status_code=400, detail="At least one of 'sl' or 'tp' must be provided for modification.")
+    
+    # Don't convert 0 to None here - let MT5 adapter handle it
+    # MT5 adapter will omit sl/tp from request when they are 0
     
     # Get current position to calculate profit-based TP/SL if needed
     positions = broker.get_positions()
@@ -2397,7 +2500,8 @@ def api_modify_position(account_id: str, ticket: int, request: dict = None, user
         # Frontend sends: entry_price + profit_offset (e.g., 2650.50 + 5 = 2655.50)
         # We need to detect this and convert to actual price for target profit
         
-        if tp is not None:
+        if tp is not None and tp != 0:
+            # Skip calculation if tp=0 (user wants to remove TP)
             # Frontend sends: entry_price + profit_offset (e.g., 4437.95 + 5 = 4442.95)
             # We need to extract profit_offset and calculate the price that gives that profit
             price_offset_from_entry = tp - position.price_open
@@ -2452,7 +2556,8 @@ def api_modify_position(account_id: str, ticket: int, request: dict = None, user
                 
                 logger.info(f"Final TP: tp={tp}, price_diff={price_diff_from_profit}, distance_from_current={tp-current_price:.2f}, distance_points={distance_points:.0f}")
         
-        if sl is not None:
+        if sl is not None and sl != 0:
+            # Skip calculation if sl=0 (user wants to remove SL)
             # Frontend sends: entry_price + loss_offset (e.g., 4437.95 - 20 = 4417.95)
             # We need to extract loss_offset and calculate the price that gives that loss
             price_offset_from_entry = sl - position.price_open
