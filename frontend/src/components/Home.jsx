@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import Chart from './Chart'
+import OrderFlowChart from './OrderFlowChart'
+import HorizontalDOM from './HorizontalDOM'
 import ChatInput from './ChatInput'
 import TradeView from './TradeView'
 import TradingNews from './TradingNews'
@@ -33,11 +35,21 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     return saved || 'dark'
   })
   
+  // Trade page chart view mode
+  const [tradePageViewMode, setTradePageViewMode] = useState(() => {
+    const saved = localStorage.getItem('tradePageViewMode')
+    return saved || 'candlestick'
+  })
+  
   // S/L and T/P display mode: 'currency' or 'price'
   const [slTpDisplayMode, setSlTpDisplayMode] = useState(() => {
     const saved = localStorage.getItem('slTpDisplayMode')
     return saved || 'currency'
   })
+  
+  // Track previous trading live status to detect changes
+  // Initialize as false so first check can detect if trading is live
+  const [prevTradingLive, setPrevTradingLive] = useState(false)
   
   // Listen for display mode changes from Settings
   useEffect(() => {
@@ -595,6 +607,45 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     // TODO: Implement use stop functionality
   }
 
+  // Auto-execute scheduled actions when trading goes live
+  useEffect(() => {
+    const checkAndExecuteScheduledActions = async () => {
+      if (!accountId) return
+      
+      try {
+        // Check if trading is live
+        const liveStatus = await api.isTradingLive(accountId)
+        const isLive = liveStatus?.live || false
+        
+        // Detect transition from not live to live
+        if (prevTradingLive === false && isLive === true) {
+          console.log('Trading just went live - executing scheduled actions')
+          
+          // Execute all scheduled actions
+          const result = await api.executeScheduledActions(accountId)
+          
+          if (result.executed > 0) {
+            console.log(`Executed ${result.executed} scheduled actions`)
+            if (onRefresh) onRefresh()
+          }
+        }
+        
+        // Update previous status
+        setPrevTradingLive(isLive)
+      } catch (error) {
+        console.error('Error checking/executing scheduled actions:', error)
+      }
+    }
+    
+    // Check every 5 seconds
+    const interval = setInterval(checkAndExecuteScheduledActions, 5000)
+    
+    // Initial check
+    checkAndExecuteScheduledActions()
+    
+    return () => clearInterval(interval)
+  }, [accountId, prevTradingLive, onRefresh])
+
   // Initialize scheduled closes from trades data (if backend provides close_on_resume flag)
   // Merge with existing state instead of replacing to preserve user actions
   useEffect(() => {
@@ -846,6 +897,11 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     }
   }, [currentPrice])
 
+  // Handle price updates from chart
+  const handlePriceUpdate = useCallback((price) => {
+    setLivePrice(price)
+  }, [])
+
   // Calculate prices for display
   const sellPrice = sellTrades.length > 0 
     ? (sellTrades[0].price_current || sellTrades[0].price_open)?.toFixed(2) 
@@ -911,6 +967,14 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
   // Toggle indicators modal
   const toggleIndicators = () => {
     setShowIndicatorsModal(!showIndicatorsModal)
+    setContextMenu({ show: false, x: 0, y: 0 })
+  }
+
+  // Toggle Order Flow view
+  const toggleOrderFlow = () => {
+    const newMode = tradePageViewMode === 'candlestick' ? 'orderflow' : 'candlestick'
+    setTradePageViewMode(newMode)
+    localStorage.setItem('tradePageViewMode', newMode)
     setContextMenu({ show: false, x: 0, y: 0 })
   }
 
@@ -1145,47 +1209,80 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
             width: '100vw',
             height: '100vh',
             zIndex: 10000
-          } : {}}
+          } : {
+            display: 'flex',
+            flexDirection: 'column'
+          }}
         >
-          <AlwaysLiveChart
-            connectedAccountId={accountId}
-            symbol={tradePageSymbol}
-            currentPrice={livePrice}
-            onPriceUpdate={setLivePrice}
-            fullscreen={isFullscreen}
-            theme={tradePageChartTheme}
-            onThemeChange={(newTheme) => {
-              setTradePageChartTheme(newTheme)
-              localStorage.setItem('tradePageChartTheme', newTheme)
-            }}
-          />
-          
-          {/* Chart Overlay Controls */}
-          <div className="chart-overlay-controls">
-            <span className="chart-symbol-overlay">{tradePageSymbol}</span>
-            <div className="chart-overlay-buttons">
-              <button
-                className="chart-btn-overlay"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  toggleIndicators()
+          <div style={{ flex: 1, position: 'relative', minHeight: 0, maxHeight: 'calc(100% - 60px)' }}>
+            {tradePageViewMode === 'orderflow' ? (
+              <OrderFlowChart
+                accountId={accountId}
+                symbol={tradePageSymbol}
+                theme={tradePageChartTheme}
+              />
+            ) : (
+              <AlwaysLiveChart
+                connectedAccountId={accountId}
+                symbol={tradePageSymbol}
+                currentPrice={livePrice}
+                onPriceUpdate={handlePriceUpdate}
+                showControls={false}
+                theme={tradePageChartTheme}
+                onThemeChange={(newTheme) => {
+                  setTradePageChartTheme(newTheme)
+                  localStorage.setItem('tradePageChartTheme', newTheme)
                 }}
-                title="Manage Indicators"
-              >
-                <i className="fa-solid fa-chart-line"></i>
-              </button>
-              <button
-                className="chart-btn-overlay"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  toggleFullscreen()
-                }}
-                title={isFullscreen ? "Minimize" : "Maximize"}
-              >
-                <i className={`fa-solid ${isFullscreen ? 'fa-compress' : 'fa-expand'}`}></i>
-              </button>
+              />
+            )}
+            
+            {/* Chart Overlay Controls */}
+            <div className="chart-overlay-controls">
+              <span className="chart-symbol-overlay">{tradePageSymbol}</span>
+              <div className="chart-overlay-buttons">
+                <button
+                  className="chart-btn-overlay"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    toggleIndicators()
+                  }}
+                  title="Manage Indicators"
+                >
+                  <i className="fa-solid fa-chart-line"></i>
+                </button>
+                <button
+                  className="chart-btn-overlay"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    toggleFullscreen()
+                  }}
+                  title={isFullscreen ? "Minimize" : "Maximize"}
+                >
+                  <i className={`fa-solid ${isFullscreen ? 'fa-compress' : 'fa-expand'}`}></i>
+                </button>
+              </div>
             </div>
           </div>
+
+          {/* Horizontal DOM Widget - Below Chart */}
+          {!isFullscreen && (
+            <div style={{ 
+              padding: '8px 0',
+              background: tradePageChartTheme === 'dark' ? '#0a0a0a' : '#ffffff',
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'center',
+              borderTop: `1px solid ${tradePageChartTheme === 'dark' ? '#1f2937' : '#e5e7eb'}`,
+              flexShrink: 0
+            }}>
+              <HorizontalDOM
+                accountId={accountId}
+                symbol={tradePageSymbol}
+                theme={tradePageChartTheme}
+                compact={false}
+              />
+            </div>
+          )}
         </div>
 
         <div className="sidebar">
@@ -2217,18 +2314,21 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
         >
           <div 
             className="chart-context-menu-item"
-            onClick={(e) => {
-              e.stopPropagation()
-              toggleIndicators()
-            }}
+            onClick={toggleIndicators}
           >
             <i className="fa-solid fa-chart-line"></i>
             <span>Manage Indicators</span>
           </div>
           <div 
             className="chart-context-menu-item"
-            onClick={(e) => {
-              e.stopPropagation()
+            onClick={toggleOrderFlow}
+          >
+            <i className="fa-solid fa-chart-bar"></i>
+            <span>{tradePageViewMode === 'candlestick' ? 'Order Flow' : 'Candlestick'}</span>
+          </div>
+          <div 
+            className="chart-context-menu-item"
+            onClick={() => {
               const newTheme = tradePageChartTheme === 'dark' ? 'light' : 'dark'
               setTradePageChartTheme(newTheme)
               localStorage.setItem('tradePageChartTheme', newTheme)

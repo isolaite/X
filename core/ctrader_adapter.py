@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 # Try to import ctrader_open_api components
 CTRADER_OPEN_API_AVAILABLE = False
 try:
-    from ctrader_open_api import Client, Protobuf, TcpProtocol, EndPoints
+    from ctrader_open_api import Client, Protobuf, TcpProtocol, WebSocketProtocol, EndPoints
     from ctrader_open_api.messages.OpenApiMessages_pb2 import (
         ProtoOAApplicationAuthReq,
         ProtoOAAccountAuthReq,
@@ -23,7 +23,9 @@ try:
         ProtoOAClosePositionReq,
         ProtoOAAmendPositionSLTPReq,
         ProtoOASpotEvent,
-        ProtoOADepthEvent
+        ProtoOADepthEvent,
+        ProtoOASubscribeSpotsReq,
+        ProtoOAGetTickDataReq
     )
     CTRADER_OPEN_API_AVAILABLE = True
 except ImportError:
@@ -40,6 +42,25 @@ class CTraderAdapter(BrokerAdapter):
     cTrader Open API adapter implementation with complete OAuth flow.
     Connects to IC Markets via cTrader Open API.
     """
+    
+    # Common symbol name to cTrader symbol ID mapping
+    # These IDs are typical for IC Markets, but may vary by broker
+    SYMBOL_ID_MAP = {
+        'XAUUSD': 1,
+        'EURUSD': 2,
+        'GBPUSD': 3,
+        'USDJPY': 4,
+        'AUDUSD': 5,
+        'USDCAD': 6,
+        'USDCHF': 7,
+        'NZDUSD': 8,
+        'EURGBP': 9,
+        'EURJPY': 10,
+        'GBPJPY': 11,
+        'XAGUSD': 12,
+        'BTCUSD': 13,
+        'ETHUSD': 14,
+    }
     
     def __init__(self, account_id: str, password: str, server: str, logger: logging.Logger, access_token: Optional[str] = None, refresh_token: Optional[str] = None, token_expires_at = None):
         """
@@ -71,6 +92,13 @@ class CTraderAdapter(BrokerAdapter):
         self._auth_event = threading.Event()
         self._position_cache = {}
         self._symbols_cache = {}
+        self._dom_data: Dict[str, Any] = {}
+        self._footprint_data: Dict[str, Any] = {} # Stores footprint data per symbol, aggregated over a time period
+        self._last_spot_prices: Dict[str, float] = {} # Stores the last spot price for tick direction calculation
+        self._subscribed_symbols: set = set()
+        
+        # Volume provider not needed - using simple tick counting
+        self._volume_provider = None
         
         # OAuth endpoints
         self._oauth_base_url = "https://openapi.ctrader.com/apps"
@@ -246,13 +274,13 @@ class CTraderAdapter(BrokerAdapter):
             
             # Determine host based on server type
             is_demo = 'demo' in self.server.lower() or 'Demo' in self.server
-            host = EndPoints.PROTOBUF_DEMO_HOST if is_demo else EndPoints.PROTOBUF_LIVE_HOST
-            port = EndPoints.PROTOBUF_PORT
-            
+            host = EndPoints.PROTOBUF_DEMO_HOST_WS if is_demo else EndPoints.PROTOBUF_LIVE_HOST_WS
+            port = EndPoints.PROTOBUF_WEBSOCKET_PORT
+
             self.logger.debug(f"Connecting to cTrader {('Demo' if is_demo else 'Live')} server: {host}:{port}")
-            
+
             # Create client
-            self._client = Client(host=host, port=port, protocol=TcpProtocol)
+            self._client = Client(host=host, port=port, protocol=WebSocketProtocol)
             
             # Store in active clients list
             if self._client not in CTraderAdapter._active_clients:
@@ -293,6 +321,10 @@ class CTraderAdapter(BrokerAdapter):
             self._authenticate_application()
             time.sleep(0.5)
             self._authenticate_account()
+
+            # Subscribe to market data after authentication
+            self._subscribe_to_spots()
+            self._subscribe_to_tick_data()
             
             # Wait for auth response
             if self._auth_event.wait(timeout=10.0):
@@ -354,6 +386,51 @@ class CTraderAdapter(BrokerAdapter):
                 self.logger.info(f"Account authentication request sent for account {self.account_id}")
         except Exception as e:
             self.logger.warning(f"Account authentication may have failed: {e}")
+
+    def _subscribe_to_spots(self, symbol_id: int = None):
+        """Subscribe to spot events for specific symbols."""
+        try:
+            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOASubscribeSpotsReq
+
+            if symbol_id is None:
+                # Subscribe to default symbol (XAUUSD)
+                symbol_id = 1
+            
+            # Check if already subscribed
+            if symbol_id in self._subscribed_symbols:
+                self.logger.debug(f"Already subscribed to symbol ID {symbol_id}")
+                return
+            
+            request = ProtoOASubscribeSpotsReq()
+            request.ctidTraderAccountId = int(self.account_id)
+            request.symbolId.append(symbol_id)
+            
+            if self._client and hasattr(self._client, 'send'):
+                self._client.send(request)
+                self._subscribed_symbols.add(symbol_id)
+                self.logger.info(f"Spot subscription request sent for symbol ID {symbol_id} for account {self.account_id}")
+        except Exception as e:
+            self.logger.error(f"Failed to subscribe to spots: {e}")
+
+    def _subscribe_to_tick_data(self):
+        """Subscribe to tick data for specific symbols."""
+        try:
+            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAGetTickDataReq
+
+            # For now, subscribe to a hardcoded symbol. This will be dynamic later.
+            symbol_id = 1 # Example: Placeholder for XAUUSD or similar
+            
+            request = ProtoOAGetTickDataReq()
+            request.ctidTraderAccountId = int(self.account_id)
+            request.symbolId = symbol_id
+            request.fromTimestamp = int(time.time() - 3600) * 1000 # Last hour of data
+            request.toTimestamp = int(time.time()) * 1000
+            
+            if self._client and hasattr(self._client, 'send'):
+                self._client.send(request)
+                self.logger.info(f"Tick data subscription request sent for symbol ID {symbol_id} for account {self.account_id}")
+        except Exception as e:
+            self.logger.error(f"Failed to subscribe to tick data: {e}")
     
     def _setup_message_handler(self):
         """Set up message handler to receive account info and trading data."""
@@ -437,11 +514,92 @@ class CTraderAdapter(BrokerAdapter):
             self.logger.error(f"Error handling position report: {e}")
     
     def _handle_market_data(self, response):
-        """Handle market data messages."""
+        """Handle market data messages (spot and depth)."""
         try:
-            # Handle market data updates
-            # Implementation depends on specific message structure
-            pass
+            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOASpotEvent, ProtoOADepthEvent
+
+            if isinstance(response, ProtoOASpotEvent):
+                # Handle spot event (tick data for footprint and last price)
+                symbol_id = response.symbolId
+                bid_price = response.bid
+                ask_price = response.ask
+                timestamp = response.timestamp
+
+                self.logger.debug(f"Received spot event for symbol {symbol_id}: Bid={bid_price}, Ask={ask_price}")
+
+                # Update last spot price for tick direction calculation
+                if symbol_id not in self._last_spot_prices:
+                    self._last_spot_prices[symbol_id] = (bid_price + ask_price) / 2
+
+                current_mid_price = (bid_price + ask_price) / 2
+                last_mid_price = self._last_spot_prices[symbol_id]
+
+                # Determine if trade hit bid (sell) or ask (buy)
+                # When price moves up, it's a buy (hitting the ask)
+                # When price moves down, it's a sell (hitting the bid)
+                is_buy = current_mid_price > last_mid_price
+                is_sell = current_mid_price < last_mid_price
+                
+                # Use simple tick counting (1 per tick)
+                # In future, can be enhanced with cTrader trend bar volume
+                tick_volume = 1
+
+                # Aggregate for footprint with PRICE LEVEL granularity
+                current_minute = datetime.fromtimestamp(timestamp / 1000).replace(second=0, microsecond=0)
+                minute_key = int(current_minute.timestamp())
+                
+                if symbol_id not in self._footprint_data:
+                    self._footprint_data[symbol_id] = {}
+                
+                if minute_key not in self._footprint_data[symbol_id]:
+                    self._footprint_data[symbol_id][minute_key] = {
+                        "time": minute_key,
+                        "open": current_mid_price,
+                        "high": current_mid_price,
+                        "low": current_mid_price,
+                        "close": current_mid_price,
+                        "buy_volume": 0,
+                        "sell_volume": 0,
+                        "price_levels": {}  # Key: price, Value: {bid_vol, ask_vol}
+                    }
+                
+                minute_data = self._footprint_data[symbol_id][minute_key]
+                
+                # Update OHLC
+                minute_data["high"] = max(minute_data["high"], current_mid_price)
+                minute_data["low"] = min(minute_data["low"], current_mid_price)
+                minute_data["close"] = current_mid_price
+                
+                # Round price to tick size (e.g., 0.01 for most forex, 0.25 for gold)
+                # For now, use 2 decimal places as default
+                price_key = round(current_mid_price, 2)
+                
+                if price_key not in minute_data["price_levels"]:
+                    minute_data["price_levels"][price_key] = {"bid_vol": 0, "ask_vol": 0}
+                
+                # Aggregate volume at this price level
+                if is_buy:
+                    minute_data["price_levels"][price_key]["ask_vol"] += tick_volume
+                    minute_data["buy_volume"] += tick_volume
+                elif is_sell:
+                    minute_data["price_levels"][price_key]["bid_vol"] += tick_volume
+                    minute_data["sell_volume"] += tick_volume
+
+                self._last_spot_prices[symbol_id] = current_mid_price
+                self.logger.debug(f"Footprint tick for {symbol_id} at {price_key}: buy={is_buy}, sell={is_sell}")
+
+            elif isinstance(response, ProtoOADepthEvent):
+                # Handle depth event (DOM data)
+                symbol_id = response.symbolId
+                self.logger.debug(f"Received depth event for symbol {symbol_id}")
+
+                # Update DOM data
+                self._dom_data[symbol_id] = {
+                    "bids": [{'price': entry.price, 'volume': entry.volume} for entry in response.bid],
+                    "asks": [{'price': entry.price, 'volume': entry.volume} for entry in response.ask]
+                }
+                self.logger.debug(f"DOM data for {symbol_id}: {self._dom_data[symbol_id]}")
+
         except Exception as e:
             self.logger.error(f"Error handling market data: {e}")
     
@@ -730,3 +888,86 @@ class CTraderAdapter(BrokerAdapter):
         from urllib.parse import urlencode
         query_string = urlencode(params)
         return f"https://openapi.ctrader.com/apps/authorize?{query_string}"
+
+    def symbol_to_id(self, symbol: str) -> Optional[int]:
+        """Convert symbol name to cTrader symbol ID."""
+        return self.SYMBOL_ID_MAP.get(symbol.upper())
+    
+    def _get_symbol_name_from_id(self, symbol_id: int) -> Optional[str]:
+        """Convert cTrader symbol ID back to symbol name (reverse lookup)."""
+        for name, sid in self.SYMBOL_ID_MAP.items():
+            if sid == symbol_id:
+                return name
+        return None
+    
+    def get_dom_data(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """Get current DOM data for a symbol (accepts symbol name like 'XAUUSD')."""
+        symbol_id = self.symbol_to_id(symbol)
+        if symbol_id is None:
+            self.logger.warning(f"Unknown symbol: {symbol}")
+            return None
+        return self._dom_data.get(symbol_id)
+
+    def get_footprint_data(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """Get current Footprint data for a symbol with proper formatting (accepts symbol name like 'XAUUSD')."""
+        symbol_id = self.symbol_to_id(symbol)
+        if symbol_id is None:
+            self.logger.warning(f"Unknown symbol: {symbol}")
+            return None
+        
+        # Auto-subscribe to this symbol if not already subscribed
+        if symbol_id not in self._subscribed_symbols:
+            self.logger.info(f"Auto-subscribing to symbol {symbol} (ID: {symbol_id}) for footprint data")
+            self._subscribe_to_spots(symbol_id)
+        
+        if symbol_id not in self._footprint_data:
+            # Return empty structure while waiting for data
+            self.logger.debug(f"No footprint data yet for {symbol} (ID: {symbol_id}), waiting for ticks...")
+            return {
+                "current_minute": {"buy_volume": 0, "sell_volume": 0, "price_levels": {}},
+                "historical_minutes": []
+            }
+        
+        # Convert the footprint data to the format expected by frontend
+        footprint_dict = self._footprint_data[symbol_id]
+        
+        # Sort by time and get last 60 minutes
+        sorted_minutes = sorted(footprint_dict.items(), key=lambda x: x[0])[-60:]
+        
+        if not sorted_minutes:
+            return {
+                "current_minute": {"buy_volume": 0, "sell_volume": 0, "price_levels": {}},
+                "historical_minutes": []
+            }
+        
+        # Format historical minutes
+        historical = []
+        for minute_key, minute_data in sorted_minutes[:-1]:  # All except last
+            historical.append({
+                "time": minute_key,
+                "open": minute_data["open"],
+                "high": minute_data["high"],
+                "low": minute_data["low"],
+                "close": minute_data["close"],
+                "buy_volume": minute_data["buy_volume"],
+                "sell_volume": minute_data["sell_volume"],
+                "price_levels": minute_data["price_levels"]
+            })
+        
+        # Current minute is the last one
+        current_key, current_data = sorted_minutes[-1]
+        current_minute = {
+            "time": current_key,
+            "open": current_data["open"],
+            "high": current_data["high"],
+            "low": current_data["low"],
+            "close": current_data["close"],
+            "buy_volume": current_data["buy_volume"],
+            "sell_volume": current_data["sell_volume"],
+            "price_levels": current_data["price_levels"]
+        }
+        
+        return {
+            "current_minute": current_minute,
+            "historical_minutes": historical
+        }

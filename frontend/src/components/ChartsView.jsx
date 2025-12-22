@@ -1,5 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react'
 import Chart from './Chart'
+import OrderFlowChart from './OrderFlowChart'
+import HorizontalDOM from './HorizontalDOM'
 import { api } from '../api'
 
 function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuotes }) {
@@ -242,11 +244,25 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
       return {}
     }
   }) // Store theme for each chart
+  const [chartViewModes, setChartViewModes] = useState(() => {
+    // Load chart view modes from localStorage
+    try {
+      const saved = localStorage.getItem('chartViewModes')
+      return saved ? JSON.parse(saved) : {}
+    } catch {
+      return {}
+    }
+  }) // Store view mode for each chart: 'candlestick' or 'orderflow'
 
   // Persist chart themes to localStorage
   useEffect(() => {
     localStorage.setItem('chartThemes', JSON.stringify(chartThemes))
   }, [chartThemes])
+
+  // Persist chart view modes to localStorage
+  useEffect(() => {
+    localStorage.setItem('chartViewModes', JSON.stringify(chartViewModes))
+  }, [chartViewModes])
 
   // Save charts to database whenever they change (debounced)
   useEffect(() => {
@@ -626,6 +642,15 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
       const chartInds = prev[chartId] || []
       return { ...prev, [chartId]: chartInds.filter(id => id !== indicatorId) }
     })
+  }
+
+  const toggleOrderFlow = (chartId) => {
+    setChartViewModes(prev => {
+      const currentMode = prev[chartId] || 'candlestick'
+      const newMode = currentMode === 'candlestick' ? 'orderflow' : 'candlestick'
+      return { ...prev, [chartId]: newMode }
+    })
+    setContextMenu({ show: false, x: 0, y: 0, chartId: null })
   }
 
   const toggleTradeController = (chartId, symbol) => {
@@ -1532,6 +1557,7 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                       { id: 'atr', name: 'Average True Range (ATR)' },
                       { id: 'fibonacci', name: 'Fibonacci Retracement' },
                       { id: 'support_resistance', name: 'Support/Resistance Lines' },
+                      { id: 'horizontal_dom', name: 'Horizontal DOM (Depth of Market)' },
                     ]
                     
                     // Get indicators already on this chart
@@ -1630,6 +1656,13 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
           >
             <i className="fa-solid fa-chart-line"></i>
             <span>Manage Indicators</span>
+          </div>
+          <div
+            className="chart-context-menu-item"
+            onClick={() => toggleOrderFlow(contextMenu.chartId)}
+          >
+            <i className="fa-solid fa-chart-bar"></i>
+            <span>{(chartViewModes[contextMenu.chartId] || 'candlestick') === 'candlestick' ? 'Order Flow' : 'Candlestick'}</span>
           </div>
           <div
             className="chart-context-menu-item"
@@ -1837,12 +1870,36 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
               </div>
             )}
             <div className="chart-content">
-                    <Chart
-                      accountId={accountId}
-                      symbol={String(chart.symbol || 'XAUUSD')}
-                      theme={chartThemes[chart.id] || 'dark'}
-                      fullscreen={chart.isFullscreen}
-                    />
+              {(chartViewModes[chart.id] || 'candlestick') === 'orderflow' ? (
+                <OrderFlowChart
+                  accountId={accountId}
+                  symbol={String(chart.symbol || 'XAUUSD')}
+                  theme={chartThemes[chart.id] || 'dark'}
+                />
+              ) : (
+                <Chart
+                  accountId={accountId}
+                  symbol={String(chart.symbol || 'XAUUSD')}
+                  theme={chartThemes[chart.id] || 'dark'}
+                  fullscreen={chart.isFullscreen}
+                />
+              )}
+              
+              {/* Horizontal DOM Widget - Show if indicator is active */}
+              {chartIndicators[chart.id]?.includes('horizontal_dom') && !chart.isFullscreen && (
+                <div style={{ 
+                  padding: '8px',
+                  background: (chartThemes[chart.id] || 'dark') === 'dark' ? '#0a0a0a' : '#ffffff',
+                  borderTop: `1px solid ${(chartThemes[chart.id] || 'dark') === 'dark' ? '#1f2937' : '#e5e7eb'}`
+                }}>
+                  <HorizontalDOM
+                    accountId={accountId}
+                    symbol={String(chart.symbol || 'XAUUSD')}
+                    theme={chartThemes[chart.id] || 'dark'}
+                    compact={true}
+                  />
+                </div>
+              )}
               {/* Overlay controls only when fullscreen */}
               {chart.isFullscreen && (
                 <div className="chart-overlay-controls">

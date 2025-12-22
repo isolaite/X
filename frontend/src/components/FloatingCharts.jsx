@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import Chart from './Chart'
+import OrderFlowChart from './OrderFlowChart'
+import HorizontalDOM from './HorizontalDOM'
 import { api } from '../api'
 
 function FloatingCharts({ accountId, activeTab }) {
@@ -209,11 +211,20 @@ function FloatingCharts({ accountId, activeTab }) {
     const saved = localStorage.getItem('chartIndicators')
     return saved ? JSON.parse(saved) : {}
   })
+  const [chartViewModes, setChartViewModes] = useState(() => {
+    const saved = localStorage.getItem('floatingChartViewModes')
+    return saved ? JSON.parse(saved) : {}
+  })
 
   // Save chart indicators to localStorage
   useEffect(() => {
     localStorage.setItem('chartIndicators', JSON.stringify(chartIndicators))
   }, [chartIndicators])
+
+  // Save chart view modes to localStorage
+  useEffect(() => {
+    localStorage.setItem('floatingChartViewModes', JSON.stringify(chartViewModes))
+  }, [chartViewModes])
 
   const toggleIndicators = (chartId, symbol) => {
     setShowIndicatorsModal({ show: true, chartId, symbol })
@@ -237,6 +248,18 @@ function FloatingCharts({ accountId, activeTab }) {
       const chartInds = prev[chartId] || []
       return { ...prev, [chartId]: chartInds.filter(id => id !== indicatorId) }
     })
+  }
+
+  const toggleOrderFlow = (chartId) => {
+    setChartViewModes(prev => {
+      const currentMode = prev[chartId] || 'candlestick'
+      const newMode = currentMode === 'candlestick' ? 'orderflow' : 'candlestick'
+      return { ...prev, [chartId]: newMode }
+    })
+    const menu = document.getElementById('floating-chart-context-menu')
+    if (menu) {
+      menu.style.display = 'none'
+    }
   }
 
   const toggleTradeController = (chartId, symbol) => {
@@ -698,11 +721,19 @@ function FloatingCharts({ accountId, activeTab }) {
             </div>
           )}
           <div className={`floating-chart-content ${activeTab === 'Charts' && chart.isFullscreen ? 'chart-content' : ''}`}>
-            <Chart
-              accountId={accountId}
-              symbol={String(chart.symbol || 'XAUUSD')}
-              fullscreen={chart.isFullscreen}
-            />
+            {(chartViewModes[chart.id] || 'candlestick') === 'orderflow' ? (
+              <OrderFlowChart
+                accountId={accountId}
+                symbol={String(chart.symbol || 'XAUUSD')}
+                theme="dark"
+              />
+            ) : (
+              <Chart
+                accountId={accountId}
+                symbol={String(chart.symbol || 'XAUUSD')}
+                fullscreen={chart.isFullscreen}
+              />
+            )}
             {/* Overlay controls when fullscreen on Charts page - same as ChartsView */}
             {activeTab === 'Charts' && chart.isFullscreen && (
               <div className="chart-overlay-controls">
@@ -874,6 +905,15 @@ function FloatingCharts({ accountId, activeTab }) {
           }
         }}>
           <i className="fa-solid fa-chart-line"></i> Manage Indicators
+        </div>
+        <div className="context-menu-item" onClick={() => {
+          const menu = document.getElementById('floating-chart-context-menu')
+          if (menu && menu.dataset.chartId) {
+            const chartId = parseInt(menu.dataset.chartId)
+            toggleOrderFlow(chartId)
+          }
+        }}>
+          <i className="fa-solid fa-chart-bar"></i> {chartViewModes[parseInt(document.getElementById('floating-chart-context-menu')?.dataset?.chartId || 0)] === 'orderflow' ? 'Candlestick' : 'Order Flow'}
         </div>
         <div className="context-menu-item" onClick={() => {
           const menu = document.getElementById('floating-chart-context-menu')

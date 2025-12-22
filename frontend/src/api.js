@@ -475,6 +475,17 @@ export const api = {
     }
   },
 
+  executeScheduledActions: async (accountId) => {
+    try {
+      return await request(`/api/accounts/${accountId}/execute_scheduled_actions`, {
+        method: "POST"
+      })
+    } catch (error) {
+      console.error("Execute scheduled actions error:", error)
+      throw error
+    }
+  },
+
   // User settings endpoints
   getUserSettings: async (accountId) => {
     try {

@@ -3,8 +3,9 @@ MT5 Adapter - Wraps MetaTrader5 Python API to implement BrokerAdapter interface.
 This allows the bot to work with MT5 during migration period.
 """
 import logging
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone
+from collections import defaultdict
 try:
     import MetaTrader5 as mt5
     MT5_AVAILABLE = True
@@ -35,6 +36,16 @@ class MT5Adapter(BrokerAdapter):
         self.server = server
         self._connected = False
         self._mt5 = mt5  # Expose mt5 module for strategy access
+        self._dom_data: Dict[str, Any] = {}
+        self._footprint_data: Dict[str, Any] = {}
+        self._last_tick_prices: Dict[str, float] = {}
+        self._tick_collection_thread = None
+        self._tick_collection_active = False
+        self._subscribed_symbols = set()
+        
+        # Volume provider not needed - MT5 provides volume directly
+        self._volume_provider = None
+        
         self.logger.debug(f"MT5Adapter initialized: login={self.login}, server={self.server}, path={self.path or 'auto-detect'}")
     
     def _normalize_mt5_path(self, path: Optional[str]) -> Optional[str]:
@@ -691,4 +702,222 @@ class MT5Adapter(BrokerAdapter):
         except Exception as e:
             self.logger.error(f"Error fetching MT5 deal history: {e}", exc_info=True)
             return None
+
+    def get_dom_data(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """Get current DOM data for a symbol (MT5).
+        
+        Note: MT5 doesn't provide real Level 2 DOM data, so we create a basic
+        representation using current bid/ask from tick data.
+        """
+        if not self.is_connected():
+            return None
+        
+        # Get current tick for bid/ask prices
+        tick = mt5.symbol_info_tick(symbol)
+        if tick is None:
+            return {"bids": [], "asks": []}
+        
+        # Get recent bar for volume estimation
+        rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M1, 0, 1)
+        volume = 100  # Default volume
+        if rates is not None and len(rates) > 0:
+            bar = rates[0]
+            tick_vol = int(bar['tick_volume']) if 'tick_volume' in bar.dtype.names else 100
+            volume = max(tick_vol // 10, 10)  # Estimate volume per level
+        
+        # Create basic DOM with bid/ask spread
+        # MT5 provides bid and ask, we'll create 5 levels around them
+        bids = []
+        asks = []
+        
+        symbol_info = mt5.symbol_info(symbol)
+        if symbol_info:
+            point = symbol_info.point
+            
+            # Create 5 bid levels below current bid
+            for i in range(5):
+                bids.append({
+                    "price": tick.bid - (i * point * 10),
+                    "volume": volume - (i * 10)
+                })
+            
+            # Create 5 ask levels above current ask
+            for i in range(5):
+                asks.append({
+                    "price": tick.ask + (i * point * 10),
+                    "volume": volume - (i * 10)
+                })
+        
+        return {
+            "bids": bids,
+            "asks": asks
+        }
+
+    def subscribe_to_ticks(self, symbol: str):
+        """Subscribe to tick data for a symbol to build footprint chart."""
+        if not self.is_connected():
+            self.logger.warning(f"Cannot subscribe to ticks for {symbol}: MT5 not connected")
+            return
+        
+        self._subscribed_symbols.add(symbol)
+        
+        # Start tick collection thread if not already running
+        if not self._tick_collection_active:
+            self._tick_collection_active = True
+            import threading
+            self._tick_collection_thread = threading.Thread(target=self._collect_ticks, daemon=True)
+            self._tick_collection_thread.start()
+            self.logger.info(f"Started tick collection thread for MT5")
+    
+    def _collect_ticks(self):
+        """Background thread to collect ticks and aggregate footprint data using real MT5 volume."""
+        import time
+        
+        while self._tick_collection_active and self.is_connected():
+            try:
+                for symbol in list(self._subscribed_symbols):
+                    # Get current tick for price
+                    tick = mt5.symbol_info_tick(symbol)
+                    if tick is None:
+                        continue
+                    
+                    bid_price = tick.bid
+                    ask_price = tick.ask
+                    mid_price = (bid_price + ask_price) / 2
+                    tick_time = tick.time
+                    
+                    # Determine tick direction
+                    if symbol not in self._last_tick_prices:
+                        self._last_tick_prices[symbol] = mid_price
+                    
+                    last_price = self._last_tick_prices[symbol]
+                    is_buy = mid_price > last_price
+                    is_sell = mid_price < last_price
+                    
+                    # Get bar volume from MT5 for the current minute
+                    rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M1, 0, 1)
+                    if rates is not None and len(rates) > 0:
+                        current_bar = rates[0]
+                        # Numpy structured array - use bracket notation, not .get()
+                        real_volume = int(current_bar['real_volume']) if 'real_volume' in current_bar.dtype.names else 0
+                        tick_volume_total = int(current_bar['tick_volume']) if 'tick_volume' in current_bar.dtype.names else 1
+                        bar_volume = real_volume if real_volume > 0 else tick_volume_total
+                        # Use proportional volume per tick
+                        tick_volume = max(1, bar_volume // max(tick_volume_total, 1))
+                    else:
+                        tick_volume = 1
+                    
+                    # Aggregate for footprint with price level granularity
+                    from datetime import datetime
+                    current_minute = datetime.fromtimestamp(tick_time).replace(second=0, microsecond=0)
+                    minute_key = int(current_minute.timestamp())
+                    
+                    if symbol not in self._footprint_data:
+                        self._footprint_data[symbol] = {}
+                    
+                    if minute_key not in self._footprint_data[symbol]:
+                        self._footprint_data[symbol][minute_key] = {
+                            "time": minute_key,
+                            "open": mid_price,
+                            "high": mid_price,
+                            "low": mid_price,
+                            "close": mid_price,
+                            "buy_volume": 0,
+                            "sell_volume": 0,
+                            "price_levels": {}
+                        }
+                    
+                    minute_data = self._footprint_data[symbol][minute_key]
+                    
+                    # Update OHLC
+                    minute_data["high"] = max(minute_data["high"], mid_price)
+                    minute_data["low"] = min(minute_data["low"], mid_price)
+                    minute_data["close"] = mid_price
+                    
+                    # Round price to tick size
+                    price_key = round(mid_price, 2)
+                    
+                    if price_key not in minute_data["price_levels"]:
+                        minute_data["price_levels"][price_key] = {"bid_vol": 0, "ask_vol": 0}
+                    
+                    # Aggregate volume at this price level
+                    if is_buy:
+                        minute_data["price_levels"][price_key]["ask_vol"] += tick_volume
+                        minute_data["buy_volume"] += tick_volume
+                    elif is_sell:
+                        minute_data["price_levels"][price_key]["bid_vol"] += tick_volume
+                        minute_data["sell_volume"] += tick_volume
+                    
+                    self._last_tick_prices[symbol] = mid_price
+                    
+                    # Log every 50 ticks
+                    total_ticks = minute_data["buy_volume"] + minute_data["sell_volume"]
+                    if total_ticks % 50 == 0:
+                        self.logger.info(f"MT5 Footprint: {symbol} - {total_ticks} ticks, {len(minute_data['price_levels'])} price levels")
+                
+                time.sleep(0.1)  # Poll every 100ms
+                
+            except Exception as e:
+                self.logger.error(f"Error in tick collection thread: {e}")
+                time.sleep(1)
+    
+    def get_footprint_data(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """Get current Footprint data for a symbol (MT5) with proper formatting."""
+        if not self.is_connected():
+            self.logger.warning(f"Cannot get footprint data for {symbol}: MT5 not connected")
+            return None
+        
+        # Auto-subscribe if not already subscribed
+        if symbol not in self._subscribed_symbols:
+            self.logger.info(f"Auto-subscribing to {symbol} for footprint data")
+            self.subscribe_to_ticks(symbol)
+        
+        if symbol not in self._footprint_data:
+            self.logger.debug(f"No footprint data yet for {symbol}, waiting for ticks...")
+            return {
+                "current_minute": {"buy_volume": 0, "sell_volume": 0, "price_levels": {}},
+                "historical_minutes": []
+            }
+        
+        self.logger.debug(f"Footprint data for {symbol}: {len(self._footprint_data[symbol])} minutes")
+        
+        # Convert to frontend format
+        footprint_dict = self._footprint_data[symbol]
+        sorted_minutes = sorted(footprint_dict.items(), key=lambda x: x[0])[-60:]
+        
+        if not sorted_minutes:
+            return {
+                "current_minute": {"buy_volume": 0, "sell_volume": 0, "price_levels": {}},
+                "historical_minutes": []
+            }
+        
+        historical = []
+        for minute_key, minute_data in sorted_minutes[:-1]:
+            historical.append({
+                "time": minute_key,
+                "open": minute_data["open"],
+                "high": minute_data["high"],
+                "low": minute_data["low"],
+                "close": minute_data["close"],
+                "buy_volume": minute_data["buy_volume"],
+                "sell_volume": minute_data["sell_volume"],
+                "price_levels": minute_data["price_levels"]
+            })
+        
+        current_key, current_data = sorted_minutes[-1]
+        current_minute = {
+            "time": current_key,
+            "open": current_data["open"],
+            "high": current_data["high"],
+            "low": current_data["low"],
+            "close": current_data["close"],
+            "buy_volume": current_data["buy_volume"],
+            "sell_volume": current_data["sell_volume"],
+            "price_levels": current_data["price_levels"]
+        }
+        
+        return {
+            "current_minute": current_minute,
+            "historical_minutes": historical
+        }
 

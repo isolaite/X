@@ -14,6 +14,8 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 import uuid
 
+from backend.order_flow_ws import router as order_flow_router
+
 # Add project root to path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -53,6 +55,8 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["*"],
 )
+
+app.include_router(order_flow_router)
 
 # Initialize connection pool and broker cache on startup
 @app.on_event("startup")
@@ -392,30 +396,50 @@ class BotController:
         return self._scheduled_closes.get(account_id, set())
     
     def is_trading_live(self, account_id: str) -> bool:
-        """Check if trading is currently live for an account."""
+        """Check if trading is currently live for an account.
+        
+        Returns True if the broker is connected and able to place trades.
+        This allows manual trading even when the bot is not running.
+        """
         try:
+            # Check if broker is connected - this is what matters for manual trading
+            broker = self.get_broker_for_account(account_id)
+            if not broker:
+                logger.debug(f"is_trading_live: No broker found for {account_id}")
+                return False
+            
+            if not broker.is_connected():
+                logger.debug(f"is_trading_live: Broker not connected for {account_id}")
+                return False
+            
+            # If we have a bot with market conditions, use that
             bot = self.get_bot(account_id)
-            if not bot:
-                return False
+            if bot:
+                strategy = getattr(bot, 'strategy', None)
+                if strategy:
+                    components = getattr(strategy, 'components', None)
+                    if components:
+                        market_conditions = getattr(components, 'market_conditions', None)
+                        if market_conditions:
+                            is_open = market_conditions.is_market_open()
+                            logger.debug(f"is_trading_live: Using bot market conditions for {account_id}: {is_open}")
+                            return is_open
             
-            # Check if bot has strategy with market conditions component
-            strategy = getattr(bot, 'strategy', None)
-            if not strategy:
-                return False
+            # If no bot or no market conditions, assume trading is live if broker is connected
+            # This allows manual trading to work even without a bot running
+            logger.debug(f"is_trading_live: Broker connected, no bot market conditions - assuming live for {account_id}")
+            return True
             
-            # Check if market is open
-            components = getattr(strategy, 'components', None)
-            if not components:
-                return False
-            
-            market_conditions = getattr(components, 'market_conditions', None)
-            if not market_conditions:
-                return False
-            
-            return market_conditions.is_market_open()
         except Exception as e:
-            logger.debug(f"Error checking if trading is live for {account_id}: {e}")
-            # If we can't check, assume trading is not live (safer)
+            logger.error(f"Error checking if trading is live for {account_id}: {e}", exc_info=True)
+            # If we can't check but broker is connected, assume live (allow manual trading)
+            try:
+                broker = self.get_broker_for_account(account_id)
+                if broker and broker.is_connected():
+                    logger.debug(f"is_trading_live: Error occurred but broker connected - assuming live for {account_id}")
+                    return True
+            except:
+                pass
             return False
     
     def add_scheduled_action(self, account_id: str, action_type: str, params: Optional[dict] = None) -> str:
@@ -2343,6 +2367,16 @@ def api_modify_position(account_id: str, ticket: int, request: dict = None, user
     if sl is None and tp is None:
         raise HTTPException(status_code=400, detail="At least one of 'sl' or 'tp' must be provided for modification.")
     
+    # Get current position to calculate profit-based TP/SL if needed
+    positions = broker.get_positions()
+    position = next((p for p in positions if p.ticket == ticket), None)
+    
+    if not position:
+        raise HTTPException(status_code=404, detail=f"Position {ticket} not found")
+    
+    # Log the received values for debugging
+    logger.info(f"Received TP/SL modification request for ticket {ticket}: sl={sl}, tp={tp}, position profit={position.profit}, entry={position.price_open}")
+    
     if not is_trading_live:
         # Market is closed, schedule the SL/TP modification action
         params = {'ticket': ticket, 'symbol': request.get('symbol')}
@@ -2513,6 +2547,34 @@ def api_get_scheduled_actions(account_id: str, user=Depends(authenticate)):
     """Get all scheduled actions for an account."""
     actions = controller.get_scheduled_actions(account_id)
     return {"ok": True, "actions": actions}
+
+
+@app.post("/api/accounts/{account_id}/execute_scheduled_actions")
+def api_execute_scheduled_actions(account_id: str, user=Depends(authenticate)):
+    """
+    Execute all scheduled actions immediately if trading is live.
+    This is called automatically when trading resumes to execute pending actions.
+    """
+    from backend.scheduled_action_executor import execute_scheduled_actions
+    
+    # Check if trading is live
+    if not controller.is_trading_live(account_id):
+        return {"ok": False, "message": "Trading is not live, actions remain scheduled", "executed": 0}
+    
+    # Get broker
+    broker = controller.get_broker_for_account(account_id)
+    if not broker:
+        raise HTTPException(status_code=500, detail="Broker not connected")
+    
+    # Execute all scheduled actions
+    result = execute_scheduled_actions(account_id, broker)
+    
+    return {
+        "ok": True,
+        "executed": result['executed'],
+        "results": result['results'],
+        "errors": result['errors']
+    }
 
 
 @app.get("/api/accounts/{account_id}/user_settings")
@@ -2805,7 +2867,7 @@ def api_oauth_disconnect(account_id: str, user=Depends(authenticate)):
 
 @app.post("/api/accounts/{account_id}/buy")
 def api_buy(account_id: str, user=Depends(authenticate)):
-    """Place a buy order. Works with or without bot running."""
+    """Place a buy order immediately. Always executes instantly regardless of market hours."""
     # Try to get broker from bot first, then from account connection
     bot = controller.get_bot(account_id)
     broker = None
@@ -2825,6 +2887,8 @@ def api_buy(account_id: str, user=Depends(authenticate)):
 
     from core.broker_adapter import OrderDirection
 
+    logger.info(f"Placing BUY order for account {account_id}: symbol={symbol}, volume={volume}")
+    
     result = broker.place_order(
         symbol=symbol,
         direction=OrderDirection.BUY,
@@ -2832,12 +2896,21 @@ def api_buy(account_id: str, user=Depends(authenticate)):
         sl=None,
         tp=None
     )
+    
+    if result and result.success:
+        logger.info(f"BUY order placed successfully: ticket={result.ticket}")
+        return {"ok": True, "ticket": result.ticket}
+    else:
+        error_msg = result.error if result else "Unknown error"
+        logger.error(f"Failed to place BUY order: {error_msg}")
+        raise HTTPException(status_code=400, detail=f"Failed to place buy order: {error_msg}")
+    
     return {"ok": True, "ticket": result.ticket if result else None}
 
 
 @app.post("/api/accounts/{account_id}/sell")
 def api_sell(account_id: str, user=Depends(authenticate)):
-    """Place a sell order. Works with or without bot running."""
+    """Place a sell order immediately. Always executes instantly regardless of market hours."""
     # Try to get broker from bot first, then from account connection
     bot = controller.get_bot(account_id)
     broker = None
@@ -2857,6 +2930,8 @@ def api_sell(account_id: str, user=Depends(authenticate)):
 
     from core.broker_adapter import OrderDirection
 
+    logger.info(f"Placing SELL order for account {account_id}: symbol={symbol}, volume={volume}")
+    
     result = broker.place_order(
         symbol=symbol,
         direction=OrderDirection.SELL,
@@ -2864,6 +2939,15 @@ def api_sell(account_id: str, user=Depends(authenticate)):
         sl=None,
         tp=None
     )
+    
+    if result and result.success:
+        logger.info(f"SELL order placed successfully: ticket={result.ticket}")
+        return {"ok": True, "ticket": result.ticket}
+    else:
+        error_msg = result.error if result else "Unknown error"
+        logger.error(f"Failed to place SELL order: {error_msg}")
+        raise HTTPException(status_code=400, detail=f"Failed to place sell order: {error_msg}")
+    
     return {"ok": True, "ticket": result.ticket if result else None}
 
 

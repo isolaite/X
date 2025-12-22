@@ -13,6 +13,7 @@ const AVAILABLE_INDICATORS = [
   { id: 'atr', name: 'Average True Range (ATR)', category: 'Volatility' },
   { id: 'fibonacci', name: 'Fibonacci Retracement', category: 'Drawing' },
   { id: 'support_resistance', name: 'Support/Resistance Lines', category: 'Drawing' },
+  { id: 'horizontal_dom', name: 'Horizontal DOM (Depth of Market)', category: 'Order Flow' },
 ]
 
 function Settings({ accountId, accountInfo, onBack, onRefresh, userQuotes = [] }) {
