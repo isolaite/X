@@ -29,11 +29,7 @@ def save_scheduled_action(account_id: str, user_id: int, action_id: str, action_
                     INSERT INTO trade_control.scheduled_actions 
                     (id, account_id, user_id, action_type, params, status, created_at)
                     VALUES (%s, %s, %s, %s, %s, 'pending', now())
-                    ON CONFLICT (account_id, action_type, status)
-                    DO UPDATE SET
-                        id = EXCLUDED.id,
-                        params = EXCLUDED.params,
-                        created_at = now()
+                    ON CONFLICT (id) DO NOTHING
                 """, (action_id, account_id, user_id, action_type, json.dumps(params)))
                 conn.commit()
                 logger.info(f"Saved scheduled action {action_id} ({action_type}) to database for account {account_id}")
