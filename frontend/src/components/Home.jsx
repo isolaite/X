@@ -1499,14 +1499,16 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                           }}
                           onClick={(e) => {
                             e.stopPropagation()
-                            e.preventDefault()
                           }}
                           onMouseDown={(e) => {
                             e.stopPropagation()
-                            e.preventDefault()
                           }}
                           onFocus={(e) => {
                             e.stopPropagation()
+                            // Move cursor to end to prevent auto-selection
+                            const input = e.target
+                            const length = input.value.length
+                            input.setSelectionRange(length, length)
                           }}
                           onKeyDown={(e) => {
                             e.stopPropagation()
@@ -1643,14 +1645,16 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                           }}
                           onClick={(e) => {
                             e.stopPropagation()
-                            e.preventDefault()
                           }}
                           onMouseDown={(e) => {
                             e.stopPropagation()
-                            e.preventDefault()
                           }}
                           onFocus={(e) => {
                             e.stopPropagation()
+                            // Move cursor to end to prevent auto-selection
+                            const input = e.target
+                            const length = input.value.length
+                            input.setSelectionRange(length, length)
                           }}
                           onKeyDown={(e) => {
                             e.stopPropagation()
@@ -1995,14 +1999,16 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                           }}
                           onClick={(e) => {
                             e.stopPropagation()
-                            e.preventDefault()
                           }}
                           onMouseDown={(e) => {
                             e.stopPropagation()
-                            e.preventDefault()
                           }}
                           onFocus={(e) => {
                             e.stopPropagation()
+                            // Move cursor to end to prevent auto-selection
+                            const input = e.target
+                            const length = input.value.length
+                            input.setSelectionRange(length, length)
                           }}
                           onKeyDown={(e) => {
                             e.stopPropagation()
@@ -2139,14 +2145,16 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                           }}
                           onClick={(e) => {
                             e.stopPropagation()
-                            e.preventDefault()
                           }}
                           onMouseDown={(e) => {
                             e.stopPropagation()
-                            e.preventDefault()
                           }}
                           onFocus={(e) => {
                             e.stopPropagation()
+                            // Move cursor to end to prevent auto-selection
+                            const input = e.target
+                            const length = input.value.length
+                            input.setSelectionRange(length, length)
                           }}
                           onKeyDown={(e) => {
                             e.stopPropagation()
