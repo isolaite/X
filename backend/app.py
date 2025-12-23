@@ -1431,7 +1431,7 @@ class BotController:
         
         # Place order directly via broker
         direction = OrderDirection.BUY if req.direction.upper() == "BUY" else OrderDirection.SELL
-        volume = req.volume if req.volume else 0.01  # Default volume
+        volume = req.volume if req.volume is not None else 0.01  # Use frontend volume, fallback to default
         
         result = broker.place_order(
             symbol="XAUUSD",  # Default symbol, could be made configurable
@@ -1468,7 +1468,7 @@ from backend.public_market_data import public_market_router
 from core.market_data_service import MarketDataService
 
 # Include the new routers
-app.include_router(manual_trading_router, prefix="/manual", tags=["manual_trading"])
+app.include_router(manual_trading_router, prefix="/api/manual", tags=["manual_trading"])
 app.include_router(public_market_router, prefix="/public")
 
 class RegisterRequest(BaseModel):
@@ -5698,3 +5698,4 @@ if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("MANIPULAI_API_PORT", "8081"))
     uvicorn.run(app, host="0.0.0.0", port=port)
+

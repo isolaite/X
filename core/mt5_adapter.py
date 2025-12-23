@@ -455,11 +455,35 @@ class MT5Adapter(BrokerAdapter):
                 order_type = mt5.ORDER_TYPE_SELL
                 price = tick.bid
             
-            # Build request
+            # FIX: Validate and normalize volume according to symbol requirements
+            volume_min = symbol_info.volume_min
+            volume_max = symbol_info.volume_max
+            volume_step = symbol_info.volume_step
+            
+            # Validate volume is within acceptable range
+            if volume < volume_min:
+                return OrderResult(success=False, error=f"Volume {volume} is below minimum {volume_min} for {symbol}")
+            if volume > volume_max:
+                return OrderResult(success=False, error=f"Volume {volume} exceeds maximum {volume_max} for {symbol}")
+            
+            # Normalize volume to nearest valid step
+            normalized_volume = round(volume / volume_step) * volume_step
+            
+            # Ensure we don't exceed max after normalization
+            if normalized_volume > volume_max:
+                normalized_volume = volume_max
+            
+            # Ensure we don't go below min after normalization
+            if normalized_volume < volume_min:
+                normalized_volume = volume_min
+            
+            self.logger.info(f"Volume validation: requested={volume}, normalized={normalized_volume}, min={volume_min}, max={volume_max}, step={volume_step}")
+            
+            # Build request with normalized volume
             request = {
                 "action": mt5.TRADE_ACTION_DEAL,
                 "symbol": symbol,
-                "volume": volume,
+                "volume": normalized_volume,
                 "type": order_type,
                 "price": price,
                 "deviation": 20,

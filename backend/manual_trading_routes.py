@@ -7,8 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from typing import Optional, Dict, Any
 
-from backend.account_manager import account_manager
-from backend.db_auth import get_user_id
+from .account_manager import account_manager
+from .db_auth import get_user_id
 
 # Create router for manual trading endpoints
 manual_trading_router = APIRouter(tags=["manual-trading"])
@@ -105,7 +105,24 @@ def manual_buy(
     user=Depends(authenticate)
 ):
     """Place a buy order manually."""
-    return account_manager.manual_trade(account_id, "buy", volume=volume, symbol=symbol)
+    import logging
+    logger = logging.getLogger(__name__)
+    
+    logger.info(f"[DEBUG] manual_buy called with:")
+    logger.info(f"  - account_id: {account_id}")
+    logger.info(f"  - volume: {volume}")
+    logger.info(f"  - symbol: {symbol}")
+    logger.info(f"  - user: {user}")
+    
+    try:
+        result = account_manager.manual_trade(account_id, "buy", volume=volume, symbol=symbol)
+        logger.info(f"[DEBUG] manual_buy successful: {result}")
+        return result
+    except Exception as e:
+        logger.error(f"[DEBUG] manual_buy error: {e}")
+        logger.error(f"[DEBUG] manual_buy error type: {type(e)}")
+        logger.error(f"[DEBUG] manual_buy error details: {str(e)}")
+        raise
 
 
 @manual_trading_router.post("/accounts/{account_id}/sell")
@@ -116,7 +133,24 @@ def manual_sell(
     user=Depends(authenticate)
 ):
     """Place a sell order manually."""
-    return account_manager.manual_trade(account_id, "sell", volume=volume, symbol=symbol)
+    import logging
+    logger = logging.getLogger(__name__)
+    
+    logger.info(f"[DEBUG] manual_sell called with:")
+    logger.info(f"  - account_id: {account_id}")
+    logger.info(f"  - volume: {volume}")
+    logger.info(f"  - symbol: {symbol}")
+    logger.info(f"  - user: {user}")
+    
+    try:
+        result = account_manager.manual_trade(account_id, "sell", volume=volume, symbol=symbol)
+        logger.info(f"[DEBUG] manual_sell successful: {result}")
+        return result
+    except Exception as e:
+        logger.error(f"[DEBUG] manual_sell error: {e}")
+        logger.error(f"[DEBUG] manual_sell error type: {type(e)}")
+        logger.error(f"[DEBUG] manual_sell error details: {str(e)}")
+        raise
 
 
 @manual_trading_router.post("/accounts/{account_id}/close-all")

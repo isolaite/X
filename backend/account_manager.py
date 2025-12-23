@@ -8,7 +8,7 @@ from typing import Optional, List, Dict, Any
 from fastapi import HTTPException, Depends
 from psycopg2.extras import RealDictCursor
 
-from backend.db_pool import get_db_connection
+from .db_pool import get_db_connection
 from core.account_connector import connector_manager, MT5Connector, CTraderConnector, CTraderOAuthConnector
 
 
@@ -149,8 +149,8 @@ class AccountManager:
 
                 # Create AccountListener to maintain connection and provide data access
                 # This does NOT run strategy logic - just keeps connection alive
-                from backend.account_listener import AccountListener
-                from backend.bot_bridge import register_bot
+                from .account_listener import AccountListener
+                from .bot_bridge import register_bot
 
                 broker = connector.broker_adapter
                 listener = AccountListener(account_id, broker)

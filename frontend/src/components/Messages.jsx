@@ -50,7 +50,72 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
   const [isTradingLive, setIsTradingLive] = useState(true) // Track if trading is live
   // Store user messages as objects with IDs and viewed status from database
   const [userMessagesData, setUserMessagesData] = useState([]) // Array of { id, text, type, timestamp, viewed_at }
+  const [filteredUserMessages, setFilteredUserMessages] = useState([])
+  const [timeFilter, setTimeFilter] = useState('24h') // '1h', '24h', '48h', '72h', 'custom', 'all'
+  const [customStartDate, setCustomStartDate] = useState('')
+  const [customEndDate, setCustomEndDate] = useState('')
+  const [searchTerm, setSearchTerm] = useState('')
   const [tradesCloseWithTp, setTradesCloseWithTp] = useState(new Set()) // Track trades scheduled to close with TP (ticket IDs)
+  
+  // Cleared user messages tracking (message IDs that are hidden)
+  const [clearedUserMessages, setClearedUserMessages] = useState(new Set())
+  const [showAllUserMessages, setShowAllUserMessages] = useState(true) // false = show only non-cleared
+
+  const filterUserMessages = () => {
+    let filtered = [...userMessagesData];
+
+    // Apply time filter
+    const now = new Date();
+    let startDate = null;
+
+    switch (timeFilter) {
+      case '1h':
+        startDate = new Date(now.getTime() - 60 * 60 * 1000);
+        break;
+      case '24h':
+        startDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        break;
+      case '48h':
+        startDate = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+        break;
+      case '72h':
+        startDate = new Date(now.getTime() - 72 * 60 * 60 * 1000);
+        break;
+      case 'custom':
+        if (customStartDate) {
+          startDate = new Date(customStartDate);
+        }
+        break;
+      case 'all':
+      default:
+        startDate = null;
+    }
+
+    if (startDate) {
+      filtered = filtered.filter(message => {
+        const messageDate = new Date(message.timestamp);
+        return messageDate >= startDate;
+      });
+    }
+
+    // Apply custom end date filter
+    if (customEndDate && timeFilter === 'custom') {
+      const endDate = new Date(customEndDate);
+      filtered = filtered.filter(message => {
+        const messageDate = new Date(message.timestamp);
+        return messageDate <= endDate;
+      });
+    }
+
+    // Apply search term filter
+    if (searchTerm) {
+      filtered = filtered.filter(message =>
+        message.text.toLowerCase().includes(searchTerm.toLowerCase())
+      );
+    }
+
+    setFilteredUserMessages(filtered);
+  };
   // Cache of TP/SL values we've set locally (to keep them visible until refresh updates the trade object)
   // Use global window object to share cache between Home.jsx and Messages.jsx
   const [localSlTpCache, setLocalSlTpCache] = useState(() => {
@@ -719,7 +784,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
   // Date/time filters
   const [dateFilter, setDateFilter] = useState('all') // 'all', 'today', 'week', 'month', 'custom'
   const [customDateRange, setCustomDateRange] = useState({ start: null, end: null })
-  const [timeFilter, setTimeFilter] = useState('all') // 'all', 'morning', 'afternoon', 'evening', 'night'
+  const [tradeTimeFilter, setTradeTimeFilter] = useState('all') // 'all', 'morning', 'afternoon', 'evening', 'night'
   // Initialize miniChartPrice from currentPrice prop or trades, similar to Home.jsx
   const [miniChartPrice, setMiniChartPrice] = useState(() => {
     if (currentPrice) return currentPrice
@@ -1052,8 +1117,42 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
   // Handle editing scheduled action parameters
   const handleScheduledActionEdit = async (actionId, field, newValue) => {
     try {
+      // Don't update if value is empty
+      if (!newValue || newValue.trim() === '') {
+        setEditingScheduledActionId(null)
+        setEditingScheduledActionField(null)
+        setEditingScheduledActionValue('')
+        return
+      }
+
+      // Parse the value based on field type
+      let parsedValue = null
+      if (['volume', 'ticket', 'target_equity', 'price_threshold'].includes(field)) {
+        // Numeric fields
+        parsedValue = parseFloat(newValue)
+        if (isNaN(parsedValue)) {
+          if (window.addUserMessage) {
+            await window.addUserMessage(`Invalid ${field} value: ${newValue}`, 'error')
+          }
+          setEditingScheduledActionId(null)
+          setEditingScheduledActionField(null)
+          setEditingScheduledActionValue('')
+          return
+        }
+      } else {
+        // Text fields
+        parsedValue = newValue.trim()
+        // Don't update if the value is empty after trim
+        if (!parsedValue) {
+          setEditingScheduledActionId(null)
+          setEditingScheduledActionField(null)
+          setEditingScheduledActionValue('')
+          return
+        }
+      }
+
       // Update the action parameter
-      const params = { [field]: parseFloat(newValue) || newValue }
+      const params = { [field]: parsedValue }
       await api.updateScheduledAction(accountId, actionId, params)
 
       // Update local state
@@ -1063,7 +1162,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
             ...action,
             params: {
               ...action.params,
-              [field]: parseFloat(newValue) || newValue
+              [field]: parsedValue
             }
           }
         }
@@ -1363,20 +1462,20 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
     }
     
     // Apply time filter
-    if (timeFilter !== 'all') {
+    if (tradeTimeFilter !== 'all') {
       const hours = tradeDate.getHours()
       let timeMatch = false
       
-      if (timeFilter === 'morning') timeMatch = hours >= 6 && hours < 12
-      else if (timeFilter === 'afternoon') timeMatch = hours >= 12 && hours < 17
-      else if (timeFilter === 'evening') timeMatch = hours >= 17 && hours < 21
-      else if (timeFilter === 'night') timeMatch = hours >= 21 || hours < 6
+      if (tradeTimeFilter === 'morning') timeMatch = hours >= 6 && hours < 12
+      else if (tradeTimeFilter === 'afternoon') timeMatch = hours >= 12 && hours < 17
+      else if (tradeTimeFilter === 'evening') timeMatch = hours >= 17 && hours < 21
+      else if (tradeTimeFilter === 'night') timeMatch = hours >= 21 || hours < 6
       
       if (!timeMatch) return false
     }
     
     return true
-  }, [dateFilter, timeFilter, customDateRange])
+  }, [dateFilter, tradeTimeFilter, customDateRange])
   
   // Get visible trades (filtered by cleared state and date/time) with newly closed trades separated
   const getVisibleTrades = useCallback((tradeList, clearedSet, tradeType) => {
@@ -1491,17 +1590,22 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
       const allTrades = [...closedTrades]
       // Get all cleared trades
       const clearedTickets = clearedClosedTrades
-      // Find cleared trades that match the current filter
+      
+      // Find cleared trades that match the current filter (if any filters are applied)
       const filteredClearedTrades = allTrades.filter(trade => {
         const isCleared = clearedTickets.has(Number(trade.ticket))
-        const matchesFilter = tradeMatchesFilter(trade, true) // true = isClosed
-        return isCleared && matchesFilter
+        const matchesFilter = (dateFilter !== 'all' || tradeTimeFilter !== 'all')
+          ? tradeMatchesFilter(trade, true) // true = isClosed
+          : true // If no date/time filters, consider all cleared trades as matching
+        return isCleared
       })
+      
       // Remove only the filtered cleared trades from the cleared set
       const filteredClearedTickets = new Set(filteredClearedTrades.map(t => Number(t.ticket)))
       const newCleared = new Set([...clearedTickets].filter(ticket => !filteredClearedTickets.has(ticket)))
       setClearedClosedTrades(newCleared)
       await saveClearedTrades(newCleared, 'closed')
+      
       // If all cleared trades are now restored, set showAllTrades to true
       if (newCleared.size === 0) {
         setShowAllTrades(prev => ({ ...prev, closed: true }))
@@ -1511,17 +1615,22 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
       const allTrades = [...(trades || [])]
       // Get all cleared trades
       const clearedTickets = clearedOpenTrades
-      // Find cleared trades that match the current filter
+      
+      // Find cleared trades that match the current filter (if any filters are applied)
       const filteredClearedTrades = allTrades.filter(trade => {
         const isCleared = clearedTickets.has(Number(trade.ticket))
-        const matchesFilter = tradeMatchesFilter(trade, false) // false = isOpen
-        return isCleared && matchesFilter
+        const matchesFilter = (dateFilter !== 'all' || tradeTimeFilter !== 'all') 
+          ? tradeMatchesFilter(trade, false) // false = isOpen
+          : true // If no date/time filters, consider all cleared trades as matching
+        return isCleared
       })
+      
       // Remove only the filtered cleared trades from the cleared set
-      const filteredClearedTickets = new Set(filteredClearedTrades.map(t => Number(t.ticket)))
+      const filteredClearedTickets = new Set(filteredClearedTrades.map(t => Number(ticket)))
       const newCleared = new Set([...clearedTickets].filter(ticket => !filteredClearedTickets.has(ticket)))
       setClearedOpenTrades(newCleared)
       await saveClearedTrades(newCleared, 'open')
+      
       // If all cleared trades are now restored, set showAllTrades to true
       if (newCleared.size === 0) {
         setShowAllTrades(prev => ({ ...prev, open: true }))
@@ -1735,8 +1844,106 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
   }
 
   const clearUserMessages = () => {
-    setUserMessages([])
+    // Get all currently visible (after filtering) user messages and mark them as cleared
+    const visibleFilteredMessages = getVisibleUserMessages()
+    const visibleMessageIds = visibleFilteredMessages.map(msg => msg.id)
+    const newCleared = new Set([...clearedUserMessages, ...visibleMessageIds])
+    setClearedUserMessages(newCleared)
+    setShowAllUserMessages(false)
+    
+    // Save to database
+    if (accountId && visibleMessageIds.length > 0) {
+      api.saveClearedUserMessages(accountId, Array.from(newCleared)).catch(error => {
+        console.error('Failed to save cleared user messages:', error)
+      })
+    }
   }
+
+  const showAllUserMessagesAction = async () => {
+    // Restore all cleared user messages
+    setClearedUserMessages(new Set())
+    setShowAllUserMessages(true)
+    if (accountId) {
+      await api.restoreClearedUserMessages(accountId).catch(error => {
+        console.error('Failed to restore cleared user messages:', error)
+      })
+    }
+  }
+
+  const showFilteredUserMessages = async () => {
+    // Show only cleared user messages that match current filter
+    const allMessages = userMessagesData
+    const clearedTickets = clearedUserMessages
+    
+    // Find cleared messages that match the current filter
+    const filteredClearedMessages = allMessages.filter(msg => {
+      const isCleared = clearedTickets.has(msg.id)
+      const matchesFilter = (dateFilter !== 'all' || timeFilter !== 'all') 
+        ? tradeMatchesFilter(msg, false) // Use message timestamp for filtering
+        : true // If no date/time filters, consider all cleared messages as matching
+      return isCleared && matchesFilter
+    })
+    
+    // Remove only the filtered cleared messages from the cleared set
+    const filteredClearedIds = new Set(filteredClearedMessages.map(m => m.id))
+    const newCleared = new Set([...clearedTickets].filter(id => !filteredClearedIds.has(id)))
+    setClearedUserMessages(newCleared)
+    await api.saveClearedUserMessages(accountId, Array.from(newCleared)).catch(error => {
+      console.error('Failed to save cleared user messages:', error)
+    })
+    
+    // If all cleared messages are now restored, set showAllUserMessages to true
+    if (newCleared.size === 0) {
+      setShowAllUserMessages(true)
+    }
+  }
+
+  // Helper function to get visible user messages (filtered by cleared state AND date/time filters)
+  const getVisibleUserMessages = useCallback(() => {
+    // Start with all messages
+    const allMessages = userMessagesData || []
+    
+    // Filter out cleared messages if showAll is false
+    let visibleMessages = allMessages
+    if (!showAllUserMessages) {
+      visibleMessages = allMessages.filter(msg => !clearedUserMessages.has(msg.id))
+    }
+    
+    // Apply date/time filters
+    const filteredMessages = visibleMessages.filter(msg => {
+      // For messages, use timestamp field
+      let messageTimeValue = msg.timestamp
+      
+      if (!messageTimeValue) {
+        // If no timestamp, can't filter by date - include it
+        return true
+      }
+      
+      const messageDate = new Date(messageTimeValue)
+      
+      // Validate the date
+      if (isNaN(messageDate.getTime())) {
+        // If we can't parse the date, include it
+        return true
+      }
+      
+      // Apply the same filter logic as trades
+      return tradeMatchesFilter(msg, false)
+    })
+    
+    return filteredMessages
+  }, [userMessagesData, clearedUserMessages, showAllUserMessages, tradeMatchesFilter])
+  
+  // Helper function to get all user messages for the clear operation
+  const getAllVisibleUserMessages = useCallback(() => {
+    // Get messages that are currently visible (not cleared)
+    const allMessages = userMessagesData || []
+    let visibleMessages = allMessages
+    if (!showAllUserMessages) {
+      visibleMessages = allMessages.filter(msg => !clearedUserMessages.has(msg.id))
+    }
+    return visibleMessages
+  }, [userMessagesData, clearedUserMessages, showAllUserMessages])
 
   // Helper function to handle action execution or scheduling
   const handleAction = async (actionType, executeFn, params = {}) => {
@@ -2092,8 +2299,11 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
             onClick={async (e) => {
               e.stopPropagation()
               await handleAction('sell', async () => {
+                // Get volume from footer volume selector, fallback to default 0.01
+                const volume = parseFloat(footerVolume) || 0.01
+                console.log('[DEBUG] Footer SELL button clicked with volume:', volume, 'footerVolume:', footerVolume)
                 if (window.handleTradePageSell) {
-                  await window.handleTradePageSell()
+                  await window.handleTradePageSell(volume)
                 }
               }, { price: tradePrices.sellPrice })
             }}
@@ -2107,8 +2317,11 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
             onClick={async (e) => {
               e.stopPropagation()
               await handleAction('buy', async () => {
+                // Get volume from footer volume selector, fallback to default 0.01
+                const volume = parseFloat(footerVolume) || 0.01
+                console.log('[DEBUG] Footer BUY button clicked with volume:', volume, 'footerVolume:', footerVolume)
                 if (window.handleTradePageBuy) {
-                  await window.handleTradePageBuy()
+                  await window.handleTradePageBuy(volume)
                 }
               }, { price: tradePrices.buyPrice })
             }}
@@ -3040,73 +3253,86 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                 {activeTab === 'bot' ? 'Bot Messages' : activeTab === 'user' ? 'User Messages' : activeTab === 'trades' ? 'Open Trades' : 'Closed Trades'}
               </div>
               <div className="messages-popup-actions" style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                {(activeTab === 'trades' || activeTab === 'closedTrades') && (
-                  <>
-                    {/* Date Filter Dropdown */}
-                    <div style={{ position: 'relative', display: 'inline-block' }}>
-                      <select
-                        value={dateFilter}
-                        onChange={(e) => setDateFilter(e.target.value)}
-                        style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
+                {/* Date Filter Dropdown - Show for all tabs */}
+                <div style={{ position: 'relative', display: 'inline-block' }}>
+                  <select
+                    value={dateFilter}
+                    onChange={(e) => setDateFilter(e.target.value)}
+                    style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <option value="all">All Dates</option>
+                    <option value="today">Today</option>
+                    <option value="week">Last 7 Days</option>
+                    <option value="month">Last 30 Days</option>
+                    <option value="custom">Custom Range</option>
+                  </select>
+                  {dateFilter === 'custom' && (
+                    <div style={{ position: 'absolute', top: '100%', left: 0, background: 'var(--bg-color)', padding: '8px', border: '1px solid var(--border-color)', zIndex: 1000, marginTop: '4px' }}>
+                      <input
+                        type="date"
+                        value={customDateRange.start || ''}
+                        onChange={(e) => setCustomDateRange({ ...customDateRange, start: e.target.value })}
+                        style={{ fontSize: '11px', marginRight: '4px' }}
                         onClick={(e) => e.stopPropagation()}
-                      >
-                        <option value="all">All Dates</option>
-                        <option value="today">Today</option>
-                        <option value="week">Last 7 Days</option>
-                        <option value="month">Last 30 Days</option>
-                        <option value="custom">Custom Range</option>
-                      </select>
-                      {dateFilter === 'custom' && (
-                        <div style={{ position: 'absolute', top: '100%', left: 0, background: 'var(--bg-color)', padding: '8px', border: '1px solid var(--border-color)', zIndex: 1000, marginTop: '4px' }}>
-                          <input
-                            type="date"
-                            value={customDateRange.start || ''}
-                            onChange={(e) => setCustomDateRange({ ...customDateRange, start: e.target.value })}
-                            style={{ fontSize: '11px', marginRight: '4px' }}
-                            onClick={(e) => e.stopPropagation()}
-                          />
-                          <input
-                            type="date"
-                            value={customDateRange.end || ''}
-                            onChange={(e) => setCustomDateRange({ ...customDateRange, end: e.target.value })}
-                            style={{ fontSize: '11px' }}
-                            onClick={(e) => e.stopPropagation()}
-                          />
-                        </div>
-                      )}
+                      />
+                      <input
+                        type="date"
+                        value={customDateRange.end || ''}
+                        onChange={(e) => setCustomDateRange({ ...customDateRange, end: e.target.value })}
+                        style={{ fontSize: '11px' }}
+                        onClick={(e) => e.stopPropagation()}
+                      />
                     </div>
-                    
-                    {/* Time Filter Dropdown */}
-                    <select
-                      value={timeFilter}
-                      onChange={(e) => setTimeFilter(e.target.value)}
-                      style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <option value="all">All Times</option>
-                      <option value="morning">Morning (6am-12pm)</option>
-                      <option value="afternoon">Afternoon (12pm-5pm)</option>
-                      <option value="evening">Evening (5pm-9pm)</option>
-                      <option value="night">Night (9pm-6am)</option>
-                    </select>
-                    
-                    {/* Show Button - only show when trades are hidden, restores only filtered cleared trades */}
-                    {!showAllTrades[activeTab === 'trades' ? 'open' : 'closed'] && (
+                  )}
+                </div>
+                
+                {/* Time Filter Dropdown - Show for all tabs */}
+                <select
+                  value={tradeTimeFilter}
+                  onChange={(e) => setTradeTimeFilter(e.target.value)}
+                  style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <option value="all">All Times</option>
+                  <option value="morning">Morning (6am-12pm)</option>
+                  <option value="afternoon">Afternoon (12pm-5pm)</option>
+                  <option value="evening">Evening (5pm-9pm)</option>
+                  <option value="night">Night (9pm-6am)</option>
+                </select>
+                
+                {/* Show Button - for trades tabs */}
+                {(activeTab === 'trades' || activeTab === 'closedTrades') && !showAllTrades[activeTab === 'trades' ? 'open' : 'closed'] && (
                   <button 
                     className="btn btn-secondary" 
                     onClick={(e) => {
                       e.stopPropagation()
-                          showFilteredClearedTrades(activeTab === 'trades' ? 'open' : 'closed')
-                        }}
-                        style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
-                        title="Show cleared trades matching current filter"
-                      >
-                        Show
-                      </button>
-                    )}
-                    
-                    {/* Show All Button - always visible for closed trades */}
-                    {activeTab === 'closedTrades' && (
+                      showFilteredClearedTrades(activeTab === 'trades' ? 'open' : 'closed')
+                    }}
+                    style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
+                    title="Show cleared trades matching current filter"
+                  >
+                    Show
+                  </button>
+                )}
+
+                {/* Show Button - for user/bot message tabs */}
+                {(activeTab === 'user' || activeTab === 'bot') && !showAllUserMessages && (
+                  <button 
+                    className="btn btn-secondary" 
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      showFilteredUserMessages()
+                    }}
+                    style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
+                    title="Show cleared messages matching current filter"
+                  >
+                    Show
+                  </button>
+                )}
+                
+                {/* Show All Button - only visible for closed trades */}
+                {activeTab === 'closedTrades' && (
                   <button 
                     className="btn btn-secondary" 
                     onClick={(e) => {
@@ -3117,31 +3343,32 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                     title="Show all closed trades (restore cleared trades)"
                   >
                     Show All
-                      </button>
-                    )}
-                    
-                    {/* Clear Button */}
-                    {((activeTab === 'trades' && displayOpenTrades.length > 0) || (activeTab === 'closedTrades' && displayClosedTrades.length > 0)) && (
+                  </button>
+                )}
+                
+                {/* Clear Button - for trades */}
+                {((activeTab === 'trades' && displayOpenTrades.length > 0) || (activeTab === 'closedTrades' && displayClosedTrades.length > 0)) && (
                   <button 
                     className="btn btn-secondary" 
                     onClick={(e) => {
                       e.stopPropagation()
-                          if (activeTab === 'trades') clearOpenTrades()
-                          else clearClosedTrades()
+                      if (activeTab === 'trades') clearOpenTrades()
+                      else clearClosedTrades()
                     }}
-                        style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
-                        title={`Clear ${activeTab === 'trades' ? 'open' : 'closed'} trades`}
+                    style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
+                    title={`Clear ${activeTab === 'trades' ? 'open' : 'closed'} trades`}
                   >
                     Clear
                   </button>
-                    )}
-                  </>
                 )}
-                {activeTab !== 'trades' && activeTab !== 'closedTrades' && (
+
+                {/* Clear Button - for messages */}
+                {(activeTab === 'user' || activeTab === 'bot') && ((activeTab === 'bot' && botMessages.length > 0) || (activeTab === 'user' && userMessages.length > 0)) && (
                   <button 
                     className="btn btn-secondary" 
                     onClick={activeTab === 'bot' ? clearBotMessages : clearUserMessages}
-                    style={{ fontSize: '11px', padding: '4px 8px' }}
+                    style={{ fontSize: '11px', padding: '4px 8px', marginRight: '4px' }}
+                    title={`Clear ${activeTab === 'bot' ? 'bot' : 'user'} messages`}
                   >
                     Clear
                   </button>
@@ -3876,7 +4103,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                                 Cl: {trade.price_close?.toFixed(2) || 'N/A'}
                               </span>
                               <span style={{ fontSize: '10px', color: 'var(--text-secondary)', minWidth: '50px' }}>
-                                V: {trade.volume || 'N/A'}
+                                V: {(trade.volume || 0).toFixed(2)}
                               </span>
                               <span style={{ 
                                 color: (trade.profit || 0) >= 0 ? '#10b981' : '#ef4444',
@@ -3956,7 +4183,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                             Cl: {trade.price_close?.toFixed(2) || 'N/A'}
                           </span>
                           <span style={{ fontSize: '10px', color: 'var(--text-secondary)', minWidth: '50px' }}>
-                            V: {trade.volume || 'N/A'}
+                            V: {(trade.volume || 0).toFixed(2)}
                           </span>
                           <span style={{ 
                             color: (trade.profit || 0) >= 0 ? '#10b981' : '#ef4444',

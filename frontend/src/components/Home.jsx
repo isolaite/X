@@ -658,23 +658,107 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
 
   const currentSymbolInfo = symbolInfo[tradePageSymbol] || { name: tradePageSymbol, pair: tradePageSymbol }
 
-  const handleBuy = useCallback(async () => {
+  const handleBuy = useCallback(async (providedVolume) => {
+    console.log('[DEBUG] handleBuy called - START')
+    console.log('[DEBUG] handleBuy - Current dependencies:', {
+      accountId,
+      volume,
+      tradePageSymbol,
+      onRefresh: !!onRefresh,
+      providedVolume
+    })
+    console.log('[DEBUG] handleBuy - API object:', {
+      hasManualBuy: typeof api.manualBuy === 'function',
+      apiKeys: Object.keys(api)
+    })
+    
     try {
-      await api.buy(accountId)
-      if (onRefresh) onRefresh()
+      // Use provided volume or fall back to state volume
+      const tradeVolume = providedVolume !== undefined ? providedVolume : volume
+      console.log('[DEBUG] handleBuy - Processing trade:', { 
+        providedVolume, 
+        volume, 
+        tradeVolume,
+        accountId,
+        tradePageSymbol 
+      })
+      
+      console.log('[DEBUG] handleBuy - Calling api.manualBuy...')
+      const result = await api.manualBuy(accountId, tradeVolume, tradePageSymbol)
+      console.log('[DEBUG] handleBuy - API call successful:', result)
+      
+      if (onRefresh) {
+        console.log('[DEBUG] handleBuy - Calling onRefresh...')
+        onRefresh()
+      } else {
+        console.log('[DEBUG] handleBuy - No onRefresh function provided')
+      }
+      
+      console.log('[DEBUG] handleBuy - COMPLETED successfully')
     } catch (error) {
-      console.error('Buy error:', error)
+      console.error('[DEBUG] handleBuy - ERROR:', {
+        message: error.message,
+        stack: error.stack,
+        name: error.name,
+        accountId,
+        volume,
+        tradePageSymbol,
+        providedVolume
+      })
+      throw error // Re-throw to see the full error
     }
-  }, [accountId, onRefresh])
+  }, [accountId, volume, tradePageSymbol, onRefresh])
 
-  const handleSell = useCallback(async () => {
+  const handleSell = useCallback(async (providedVolume) => {
+    console.log('[DEBUG] handleSell called - START')
+    console.log('[DEBUG] handleSell - Current dependencies:', {
+      accountId,
+      volume,
+      tradePageSymbol,
+      onRefresh: !!onRefresh,
+      providedVolume
+    })
+    console.log('[DEBUG] handleSell - API object:', {
+      hasManualSell: typeof api.manualSell === 'function',
+      apiKeys: Object.keys(api)
+    })
+    
     try {
-      await api.sell(accountId)
-      if (onRefresh) onRefresh()
+      // Use provided volume or fall back to state volume
+      const tradeVolume = providedVolume !== undefined ? providedVolume : volume
+      console.log('[DEBUG] handleSell - Processing trade:', { 
+        providedVolume, 
+        volume, 
+        tradeVolume,
+        accountId,
+        tradePageSymbol 
+      })
+      
+      console.log('[DEBUG] handleSell - Calling api.manualSell...')
+      const result = await api.manualSell(accountId, tradeVolume, tradePageSymbol)
+      console.log('[DEBUG] handleSell - API call successful:', result)
+      
+      if (onRefresh) {
+        console.log('[DEBUG] handleSell - Calling onRefresh...')
+        onRefresh()
+      } else {
+        console.log('[DEBUG] handleSell - No onRefresh function provided')
+      }
+      
+      console.log('[DEBUG] handleSell - COMPLETED successfully')
     } catch (error) {
-      console.error('Sell error:', error)
+      console.error('[DEBUG] handleSell - ERROR:', {
+        message: error.message,
+        stack: error.stack,
+        name: error.name,
+        accountId,
+        volume,
+        tradePageSymbol,
+        providedVolume
+      })
+      throw error // Re-throw to see the full error
     }
-  }, [accountId, onRefresh])
+  }, [accountId, volume, tradePageSymbol, onRefresh])
 
   const handleCloseBuys = async () => {
     try {
@@ -1471,6 +1555,9 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                   <div className="trade-left">
                     <span className="trade-type">BUY</span>
                     <span className="trade-value">{trade.price_current?.toFixed(2) || trade.price_open?.toFixed(2) || '--'}</span>
+                    <span className="trade-volume" style={{ fontSize: '10px', color: '#6b7280', marginLeft: '8px' }}>
+                      Vol: {(trade.volume || 0).toFixed(2)}
+                    </span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '2px', position: 'relative', zIndex: 10010 }}>
@@ -1983,6 +2070,9 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                   <div className="trade-left">
                     <span className="trade-type">SELL</span>
                     <span className="trade-value">{trade.price_current?.toFixed(2) || trade.price_open?.toFixed(2) || '--'}</span>
+                    <span className="trade-volume" style={{ fontSize: '10px', color: '#6b7280', marginLeft: '8px' }}>
+                      Vol: {(trade.volume || 0).toFixed(2)}
+                    </span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '2px', position: 'relative', zIndex: 10010 }}>
