@@ -2972,23 +2972,40 @@ async def api_oauth_callback(account_id: str, request: OAuthCallbackRequest):
                 # Extract account info from OAuth response and update database
                 oauth_account_id = token_data.get('account_id') if token_data else None
                 oauth_server = token_data.get('server') or 'cTrader-Demo'  # Default server
-                
-                # Update database with OAuth account info if available
+
+                # Insert or update account in database
                 if oauth_account_id:
                     try:
                         from backend.db_pool import get_db_connection
                         with get_db_connection() as conn:
                             with conn.cursor() as cur:
+                                # Check if account exists
                                 cur.execute("""
-                                    UPDATE trade_control.accounts 
-                                    SET ctrader_account_id = %s, ctrader_server = %s, updated_at = now()
-                                    WHERE id = %s
-                                """, (oauth_account_id, oauth_server, account_id))
+                                    SELECT 1 FROM trade_control.accounts WHERE id = %s
+                                """, (account_id,))
+                                exists = cur.fetchone()
+                                if exists:
+                                    # Update existing account
+                                    cur.execute("""
+                                        UPDATE trade_control.accounts 
+                                        SET ctrader_account_id = %s, ctrader_server = %s, updated_at = now()
+                                        WHERE id = %s
+                                    """, (oauth_account_id, oauth_server, account_id))
+                                    logger.info(f"Updated account {account_id} with OAuth account_id: {oauth_account_id}, server: {oauth_server}")
+                                else:
+                                    # Insert new account (minimal fields, expand as needed)
+                                    cur.execute("""
+                                        INSERT INTO trade_control.accounts (
+                                            id, name, broker_type, ctrader_account_id, ctrader_server, trading_enabled, manual_pause, updated_at
+                                        ) VALUES (
+                                            %s, %s, %s, %s, %s, false, false, now()
+                                        )
+                                    """, (account_id, f"cTrader {oauth_account_id}", 'ctrader', oauth_account_id, oauth_server))
+                                    logger.info(f"Inserted new cTrader account {account_id} with OAuth account_id: {oauth_account_id}, server: {oauth_server}")
                                 conn.commit()
-                        logger.info(f"Updated account {account_id} with OAuth account_id: {oauth_account_id}, server: {oauth_server}")
                     except Exception as db_error:
-                        logger.warning(f"Could not update database with OAuth account info: {db_error}")
-                
+                        logger.warning(f"Could not insert/update database with OAuth account info: {db_error}")
+
                 # Store OAuth tokens in database (already done by handle_oauth_callback)
                 # Now create connector but DON'T connect immediately - let frontend trigger it
                 oauth_connector = CTraderOAuthConnector(
@@ -3000,26 +3017,26 @@ async def api_oauth_callback(account_id: str, request: OAuthCallbackRequest):
                     server=oauth_server,
                     logger=logger
                 )
-                
+
                 # Add the connector to the manager (but don't connect yet)
                 connector_manager.add_connector(oauth_connector)
                 logger.info(f"✅ OAuth completed for account {account_id}. Tokens stored, ready for connection.")
-                
+
                 # Use account_manager to setup the account (but it won't connect if we just stored tokens)
                 account_manager = AccountManager()
                 setup_result = account_manager.connect_account_for_manual_trading(account_id, None)
-                
+
                 if setup_result and setup_result.get('ok'):
                     logger.info(f"✅ AccountManager setup completed for account {account_id}")
                 else:
                     logger.info(f"AccountManager setup result for {account_id}: {setup_result}")
-                
+
                 oauth_message = f"{message} OAuth tokens stored successfully. The account will be available for connection."
-                    
+
             except Exception as conn_error:
                 logger.error(f"Error setting up account after OAuth for {account_id}: {conn_error}")
                 oauth_message = f"{message} OAuth completed but account setup failed. Please try connecting manually from the accounts page."
-            
+
             return {
                 "ok": True,
                 "message": oauth_message,
