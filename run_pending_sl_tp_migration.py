@@ -9,13 +9,11 @@ import os
 import sys
 import psycopg2
 from pathlib import Path
-from dotenv import load_dotenv
+from backend.env import load_env
 
 # Load environment variables from .env file
-# Try backend/.env first, then project root .env
-BACKEND_DIR = Path(__file__).resolve().parent / "backend"
-load_dotenv(BACKEND_DIR / ".env")
-load_dotenv(Path(__file__).resolve().parent / ".env")
+# Shared loader loads backend/.env first then project root .env
+load_env()
 
 def get_db_connection_params():
     """Get database connection parameters from environment variables."""

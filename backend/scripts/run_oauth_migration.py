@@ -9,18 +9,9 @@ import psycopg2
 from pathlib import Path
 from dotenv import load_dotenv
 
-def load_env():
-    """Load environment variables from .env file in backend directory."""
-    backend_dir = Path(__file__).resolve().parent.parent
-    env_file = backend_dir / ".env"
-    
-    if env_file.exists():
-        load_dotenv(env_file)
-        print(f"Loaded environment from: {env_file}")
-    else:
-        print(f"Warning: .env file not found at {env_file}")
-    
-    return env_file.exists()
+from backend.env import load_env
+
+# Use shared load_env() (loads backend/.env then project root .env) 
 
 def get_db_config():
     """Get database configuration from environment variables."""

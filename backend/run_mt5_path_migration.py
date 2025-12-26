@@ -8,20 +8,14 @@ from dotenv import load_dotenv
 import psycopg2
 from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 
+from backend.env import load_env, get_db_config
+
 # Load environment variables
-BACKEND_DIR = Path(__file__).resolve().parent
-load_dotenv(BACKEND_DIR / ".env")
-load_dotenv(BACKEND_DIR.parent / ".env")
+load_env()
 
 def run_migration():
     """Run the migration to add default_mt5_path column."""
-    db_config = {
-        'dbname': os.getenv('DB_NAME', 'manipulai'),
-        'user': os.getenv('DB_USER', 'postgres'),
-        'password': os.getenv('DB_PASSWORD', '') or os.getenv('DB_PASS', ''),
-        'host': os.getenv('DB_HOST', 'localhost'),
-        'port': int(os.getenv('DB_PORT', '5432'))
-    }
+    db_config = get_db_config()
     
     if not db_config['password']:
         print("ERROR: DB_PASSWORD or DB_PASS not set. Cannot run migration.")

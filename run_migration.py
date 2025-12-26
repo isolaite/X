@@ -9,7 +9,6 @@ import os
 import sys
 import psycopg2
 from pathlib import Path
-from dotenv import load_dotenv
 import getpass
 
 # Fix Windows console encoding
@@ -21,8 +20,9 @@ if sys.platform == 'win32':
 # Load .env file from backend directory first, then project root (same as backend/app.py)
 ROOT = Path(__file__).resolve().parent
 BACKEND_DIR = ROOT / "backend"
-load_dotenv(BACKEND_DIR / ".env")  # Try backend/.env first
-load_dotenv(ROOT / ".env")  # Then try root .env (overrides backend/.env if exists)
+from backend.env import load_env
+# Load environment variables
+load_env()
 
 def execute_migration():
     """Execute the add_user_messages_viewed_at migration."""

@@ -4,15 +4,15 @@ Removes the UNIQUE constraint that was causing cancelled actions to reappear.
 """
 import sys
 import os
-from dotenv import load_dotenv
 
 # Add project root to path
 project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, project_root)
 
-# Load .env file
-env_path = os.path.join(project_root, '.env')
-load_dotenv(env_path)
+from backend.env import load_env
+
+# Load environment variables
+load_env()
 
 # Set default database credentials if not in environment
 if not os.getenv('DB_PASSWORD'):
@@ -20,7 +20,7 @@ if not os.getenv('DB_PASSWORD'):
     os.environ['DB_HOST'] = 'localhost'
     os.environ['DB_PORT'] = '5432'
     os.environ['DB_NAME'] = 'manipulai'
-    os.environ['DB_USER'] = 'postgres'
+    os.environ['DB_USER'] = 'postgres' 
 
 from backend.db_pool import get_db_connection
 
