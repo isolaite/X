@@ -46,6 +46,9 @@ class AccountManager:
             if not acc_data:
                 raise HTTPException(status_code=404, detail="Account not found in database")
             
+            # Debug: Log account data fetched from DB
+            self.logger.info(f"[DEBUG] Account data for {account_id}: {acc_data}")
+
             # Create appropriate connector
             connector = None
             if acc_data['broker_type'] == 'mt5':

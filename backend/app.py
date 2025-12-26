@@ -3008,13 +3008,31 @@ async def api_oauth_callback(account_id: str, request: OAuthCallbackRequest):
 
                 # Store OAuth tokens in database (already done by handle_oauth_callback)
                 # Now create connector but DON'T connect immediately - let frontend trigger it
+
+
+
+                # Force commit after upsert to ensure visibility
+                from backend.db_pool import get_db_connection
+                with get_db_connection() as upsert_conn:
+                    upsert_conn.commit()
+
+                # Use a fresh connection to fetch the latest account data
+                from psycopg2.extras import RealDictCursor
+                with get_db_connection() as conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        cur.execute("""
+                            SELECT ctrader_account_id, ctrader_access_token, ctrader_refresh_token, ctrader_token_expires_at, ctrader_server
+                            FROM trade_control.accounts WHERE id = %s
+                        """, (account_id,))
+                        acc_row = cur.fetchone()
+
                 oauth_connector = CTraderOAuthConnector(
                     account_id=account_id,
-                    ctrader_account_id=oauth_account_id,
-                    access_token=token_data.get('access_token') if token_data else None,
-                    refresh_token=token_data.get('refresh_token') if token_data else None,
-                    token_expires_at=token_data.get('expires_in') if token_data else None,
-                    server=oauth_server,
+                    ctrader_account_id=acc_row['ctrader_account_id'] if acc_row else oauth_account_id,
+                    access_token=acc_row['ctrader_access_token'] if acc_row else (token_data.get('access_token') if token_data else None),
+                    refresh_token=acc_row['ctrader_refresh_token'] if acc_row else (token_data.get('refresh_token') if token_data else None),
+                    token_expires_at=acc_row['ctrader_token_expires_at'] if acc_row else (token_data.get('expires_in') if token_data else None),
+                    server=acc_row['ctrader_server'] if acc_row else oauth_server,
                     logger=logger
                 )
 

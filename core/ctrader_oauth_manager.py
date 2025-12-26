@@ -256,37 +256,57 @@ class CTraderOAuthManager:
             # Calculate token expiration
             expires_in = token_data.get('expires_in', 3600)
             expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-            
-            # Update account with OAuth data
+
+            # Upsert account with OAuth data
             sql = """
-            UPDATE trade_control.accounts 
-            SET 
-                ctrader_access_token = %s,
-                ctrader_refresh_token = %s,
-                ctrader_token_expires_at = %s,
-                ctrader_oauth_code = %s,
-                ctrader_oauth_redirect_uri = %s,
-                ctrader_account_id = COALESCE(%s, ctrader_account_id),
-                ctrader_server = COALESCE(%s, ctrader_server),
+            INSERT INTO trade_control.accounts (
+                id, name, broker_type, ctrader_account_id, ctrader_server,
+                ctrader_access_token, ctrader_refresh_token, ctrader_token_expires_at,
+                ctrader_oauth_code, ctrader_oauth_redirect_uri, trading_enabled, manual_pause, updated_at
+            ) VALUES (
+                %s, %s, 'ctrader', %s, %s,
+                %s, %s, %s,
+                %s, %s, false, false, now()
+            )
+            ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                broker_type = EXCLUDED.broker_type,
+                ctrader_account_id = COALESCE(EXCLUDED.ctrader_account_id, trade_control.accounts.ctrader_account_id),
+                ctrader_server = COALESCE(EXCLUDED.ctrader_server, trade_control.accounts.ctrader_server),
+                ctrader_access_token = EXCLUDED.ctrader_access_token,
+                ctrader_refresh_token = EXCLUDED.ctrader_refresh_token,
+                ctrader_token_expires_at = EXCLUDED.ctrader_token_expires_at,
+                ctrader_oauth_code = EXCLUDED.ctrader_oauth_code,
+                ctrader_oauth_redirect_uri = EXCLUDED.ctrader_oauth_redirect_uri,
                 updated_at = now()
-            WHERE id = %s
             """
-            
+
             params = (
+                account_id,
+                f"cTrader {token_data.get('account_id', account_id)}",
+                token_data.get('account_id', account_id),
+                token_data.get('server', 'cTrader-Demo'),
                 token_data.get('access_token'),
                 token_data.get('refresh_token'),
                 expires_at,
                 token_data.get('oauth_code'),
                 token_data.get('redirect_uri'),
-                token_data.get('account_id'),  # Store OAuth account_id if available
-                token_data.get('server'),      # Store server if available
-                account_id
             )
-            
+
+            self.logger.info(f"[DEBUG] Upsert SQL: {sql}")
+            self.logger.info(f"[DEBUG] Upsert params: {params}")
             cur.execute(sql, params)
             conn.commit()
-            
-            self.logger.info(f"Successfully stored OAuth tokens for account {account_id}")
+
+            # Immediately select the row to verify tokens
+            cur.execute("""
+                SELECT ctrader_access_token, ctrader_refresh_token, ctrader_token_expires_at
+                FROM trade_control.accounts WHERE id = %s
+            """, (account_id,))
+            row = cur.fetchone()
+            self.logger.info(f"[DEBUG] Post-upsert SELECT for {account_id}: {row}")
+
+            self.logger.info(f"Successfully upserted OAuth tokens for account {account_id}")
             return True
     
     async def get_tokens_from_database(
