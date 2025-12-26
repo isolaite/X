@@ -324,9 +324,9 @@ def test_mt5_from_database(account_id: str = "admin"):
         return False
 
 
-if __name__ == "__main__":
+def main(argv=None) -> bool:
     import argparse
-    
+
     parser = argparse.ArgumentParser(
         description="Test MT5 connection",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -351,7 +351,7 @@ Note: Make sure to activate your virtual environment first:
     parser.add_argument("--account-id", default="admin",
                         help="Account ID to test (for database source)")
     
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     
     logger.info("=" * 60)
     logger.info("MT5 Connection Diagnostic Tool")
@@ -361,7 +361,7 @@ Note: Make sure to activate your virtual environment first:
     success = False
     tests_run = 0
     
-        # First, test basic MT5 availability
+    # First, test basic MT5 availability
     logger.info("=" * 60)
     logger.info("Test 0: MT5 Availability Check")
     logger.info("=" * 60)
@@ -409,5 +409,9 @@ Note: Make sure to activate your virtual environment first:
         logger.error("  4. Check that MT5 terminal is installed and accessible")
     logger.info("=" * 60)
     
-    sys.exit(0 if success else 1)
+    return success
+
+
+if __name__ == "__main__":
+    sys.exit(0 if main() else 1)
 

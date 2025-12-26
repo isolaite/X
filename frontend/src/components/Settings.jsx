@@ -120,6 +120,54 @@ function Settings({ accountId, accountInfo, onBack, onRefresh, userQuotes = [] }
     window.dispatchEvent(new CustomEvent('slTpDisplayModeChanged', { detail: slTpDisplayMode }))
   }, [slTpDisplayMode])
 
+  // S/L Quick-increment amount (separate from T/P)
+  const [slIncrement, setSlIncrement] = useState(() => {
+    const saved = localStorage.getItem('slIncrement')
+    return saved !== null ? parseFloat(saved) : -5
+  })
+
+  // T/P Quick-increment amount (separate from S/L)
+  const [tpIncrement, setTpIncrement] = useState(() => {
+    const saved = localStorage.getItem('tpIncrement')
+    return saved !== null ? parseFloat(saved) : 5
+  })
+
+  // S/L Calculation base (entry price vs current profit)
+  const [slCalculationBase, setSlCalculationBase] = useState(() => {
+    const saved = localStorage.getItem('slCalculationBase')
+    return saved || 'entry' // 'entry' or 'profit'
+  })
+
+  // T/P Calculation base (entry price vs current profit)
+  const [tpCalculationBase, setTpCalculationBase] = useState(() => {
+    const saved = localStorage.getItem('tpCalculationBase')
+    return saved || 'entry' // 'entry' or 'profit'
+  })
+
+  useEffect(() => {
+    // Persist S/L increment to localStorage and notify other components
+    localStorage.setItem('slIncrement', String(slIncrement))
+    window.dispatchEvent(new CustomEvent('slIncrementChanged', { detail: slIncrement }))
+  }, [slIncrement])
+
+  useEffect(() => {
+    // Persist T/P increment to localStorage and notify other components
+    localStorage.setItem('tpIncrement', String(tpIncrement))
+    window.dispatchEvent(new CustomEvent('tpIncrementChanged', { detail: tpIncrement }))
+  }, [tpIncrement])
+
+  useEffect(() => {
+    // Persist S/L calculation base to localStorage and notify other components
+    localStorage.setItem('slCalculationBase', slCalculationBase)
+    window.dispatchEvent(new CustomEvent('slCalculationBaseChanged', { detail: slCalculationBase }))
+  }, [slCalculationBase])
+
+  useEffect(() => {
+    // Persist T/P calculation base to localStorage and notify other components
+    localStorage.setItem('tpCalculationBase', tpCalculationBase)
+    window.dispatchEvent(new CustomEvent('tpCalculationBaseChanged', { detail: tpCalculationBase }))
+  }, [tpCalculationBase])
+
   // Default TP/SL values for right-click
 
   // Update visible pairs when user quotes change
@@ -275,6 +323,108 @@ function Settings({ accountId, accountInfo, onBack, onRefresh, userQuotes = [] }
                   ℹ Using operator API keys as fallback. Add your own keys for priority access.
                 </div>
               )}
+            </div>
+          )}
+        </div>
+
+        {/* S/L and T/P Settings */}
+        <div className="settings-category">
+          <div 
+            className="settings-category-header"
+            onClick={() => setSelectedCategory(selectedCategory === 'sltp' ? null : 'sltp')}
+          >
+            <span className="settings-category-title">S/L & T/P</span>
+            <i className={`fa-solid fa-chevron-${selectedCategory === 'sltp' ? 'down' : 'right'}`}></i>
+          </div>
+          {selectedCategory === 'sltp' && (
+            <div className="settings-category-content">
+              <p className="settings-description">Configure how Stop Loss and Take Profit behave when you use the quick click handlers.</p>
+
+              <div className="settings-item">
+                <div className="settings-item-info">
+                  <div className="settings-item-title">Display Mode</div>
+                  <div className="settings-item-description">Show S/L and T/P as currency profit/loss or as absolute price.</div>
+                </div>
+                <select value={slTpDisplayMode} onChange={(e) => setSlTpDisplayMode(e.target.value)} style={{ padding: '8px 12px', borderRadius: '4px' }}>
+                  <option value="currency">Currency (e.g. +5)</option>
+                  <option value="price">Price (absolute)</option>
+                </select>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border-color)', marginTop: '16px', paddingTop: '16px' }}>
+                <h4 style={{ margin: '0 0 12px 0', fontSize: '14px', fontWeight: '600' }}>Stop Loss Settings</h4>
+                
+                <div className="settings-item">
+                  <div className="settings-item-info">
+                    <div className="settings-item-title">S/L Quick-increment Amount</div>
+                    <div className="settings-item-description">Amount subtracted when right-clicking S/L (in account currency, typically negative like -10).</div>
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={slIncrement}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setSlIncrement(val === '' ? '' : parseFloat(val))
+                    }}
+                    onBlur={(e) => {
+                      if (e.target.value === '') {
+                        setSlIncrement(-5) // Reset to default
+                      }
+                    }}
+                    style={{ padding: '8px 12px', border: '1px solid var(--border-color)', borderRadius: '4px', width: '120px' }}
+                  />
+                </div>
+
+                <div className="settings-item">
+                  <div className="settings-item-info">
+                    <div className="settings-item-title">S/L Calculation Base</div>
+                    <div className="settings-item-description">Calculate S/L increments from entry price or current trade profit point.</div>
+                  </div>
+                  <select value={slCalculationBase} onChange={(e) => setSlCalculationBase(e.target.value)} style={{ padding: '8px 12px', borderRadius: '4px' }}>
+                    <option value="entry">Entry Price</option>
+                    <option value="profit">Current Profit</option>
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border-color)', marginTop: '16px', paddingTop: '16px' }}>
+                <h4 style={{ margin: '0 0 12px 0', fontSize: '14px', fontWeight: '600' }}>Take Profit Settings</h4>
+                
+                <div className="settings-item">
+                  <div className="settings-item-info">
+                    <div className="settings-item-title">T/P Quick-increment Amount</div>
+                    <div className="settings-item-description">Amount added when right-clicking T/P (in account currency, typically positive like +20).</div>
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={tpIncrement}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setTpIncrement(val === '' ? '' : parseFloat(val))
+                    }}
+                    onBlur={(e) => {
+                      if (e.target.value === '') {
+                        setTpIncrement(5) // Reset to default
+                      }
+                    }}
+                    style={{ padding: '8px 12px', border: '1px solid var(--border-color)', borderRadius: '4px', width: '120px' }}
+                  />
+                </div>
+
+                <div className="settings-item">
+                  <div className="settings-item-info">
+                    <div className="settings-item-title">T/P Calculation Base</div>
+                    <div className="settings-item-description">Calculate T/P increments from entry price or current trade profit point.</div>
+                  </div>
+                  <select value={tpCalculationBase} onChange={(e) => setTpCalculationBase(e.target.value)} style={{ padding: '8px 12px', borderRadius: '4px' }}>
+                    <option value="entry">Entry Price</option>
+                    <option value="profit">Current Profit</option>
+                  </select>
+                </div>
+              </div>
+
             </div>
           )}
         </div>

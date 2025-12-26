@@ -168,6 +168,30 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
     const saved = localStorage.getItem('slTpDisplayMode')
     return saved || 'currency'
   })
+
+  // Configurable S/L Quick-increment amount
+  const [slIncrement, setSlIncrement] = useState(() => {
+    const saved = localStorage.getItem('slIncrement')
+    return saved !== null ? parseFloat(saved) : -5
+  })
+
+  // Configurable T/P Quick-increment amount
+  const [tpIncrement, setTpIncrement] = useState(() => {
+    const saved = localStorage.getItem('tpIncrement')
+    return saved !== null ? parseFloat(saved) : 5
+  })
+
+  // Configurable S/L calculation base (entry price vs current profit)
+  const [slCalculationBase, setSlCalculationBase] = useState(() => {
+    const saved = localStorage.getItem('slCalculationBase')
+    return saved || 'entry'
+  })
+
+  // Configurable T/P calculation base (entry price vs current profit)
+  const [tpCalculationBase, setTpCalculationBase] = useState(() => {
+    const saved = localStorage.getItem('tpCalculationBase')
+    return saved || 'entry'
+  })
   
   // Listen for display mode changes from Settings
   useEffect(() => {
@@ -180,8 +204,30 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
       // The cache is already storing price values, so formatSlTp will automatically
       // convert them to currency or price format based on the new display mode
     }
+    const handleSlIncrementChange = (e) => setSlIncrement(Number(e.detail))
+    const handleTpIncrementChange = (e) => setTpIncrement(Number(e.detail))
+    const handleSlBaseChange = (e) => setSlCalculationBase(e.detail || 'entry')
+    const handleTpBaseChange = (e) => setTpCalculationBase(e.detail || 'entry')
+    const handleStorageChange = () => {
+      setSlIncrement(parseFloat(localStorage.getItem('slIncrement') || '-5'))
+      setTpIncrement(parseFloat(localStorage.getItem('tpIncrement') || '5'))
+      setSlCalculationBase(localStorage.getItem('slCalculationBase') || 'entry')
+      setTpCalculationBase(localStorage.getItem('tpCalculationBase') || 'entry')
+    }
     window.addEventListener('slTpDisplayModeChanged', handleDisplayModeChange)
-    return () => window.removeEventListener('slTpDisplayModeChanged', handleDisplayModeChange)
+    window.addEventListener('slIncrementChanged', handleSlIncrementChange)
+    window.addEventListener('tpIncrementChanged', handleTpIncrementChange)
+    window.addEventListener('slCalculationBaseChanged', handleSlBaseChange)
+    window.addEventListener('tpCalculationBaseChanged', handleTpBaseChange)
+    window.addEventListener('storage', handleStorageChange)
+    return () => {
+      window.removeEventListener('slTpDisplayModeChanged', handleDisplayModeChange)
+      window.removeEventListener('slIncrementChanged', handleSlIncrementChange)
+      window.removeEventListener('tpIncrementChanged', handleTpIncrementChange)
+      window.removeEventListener('slCalculationBaseChanged', handleSlBaseChange)
+      window.removeEventListener('tpCalculationBaseChanged', handleTpBaseChange)
+      window.removeEventListener('storage', handleStorageChange)
+    }
   }, [])
   const [editingSlTp, setEditingSlTp] = useState({}) // { ticket: { field: 'sl' | 'tp', value: string } }
 
@@ -3635,24 +3681,39 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                                 onContextMenu={async (e) => {
                                   e.preventDefault()
                                   e.stopPropagation()
-                                  // Increment TP by $5 (or price equivalent)
-                                  const priceIncrement = getPriceEquivalent(trade, 5)
-                                  // If TP is not set, start at entry price + $5, otherwise add $5 to current
-                                  const currentTp = getSlTpValue(trade, 'tp')
+                                  // Increment TP by configured amount based on selected base
                                   let newTp
-                                  if (currentTp) {
-                                    // TP is already set, add $5 to it
-                                    if (trade.direction === 'BUY') {
-                                      newTp = currentTp + priceIncrement
-                                    } else {
-                                      newTp = currentTp - priceIncrement // For SELL, TP is lower price
+                                  if (slTpDisplayMode === 'currency') {
+                                    const amount = tpIncrement
+                                    let baseProfit = 0
+                                    if (tpCalculationBase === 'profit') {
+                                      baseProfit = parseFloat(trade.profit) || 0
                                     }
+                                    newTp = profitToPrice(trade, baseProfit + amount)
                                   } else {
-                                    // TP is not set, start at entry price + $5
-                                    if (trade.direction === 'BUY') {
-                                      newTp = trade.price_open + priceIncrement
+                                    // Price mode: keep previous behavior (price-equivalent increment)
+                                    const priceIncrement = getPriceEquivalent(trade, tpIncrement)
+                                    // If TP is not set, start at entry/profit + increment, otherwise add increment to current
+                                    const currentTp = getSlTpValue(trade, 'tp')
+                                    if (currentTp) {
+                                      // TP is already set, add increment to it
+                                      if (trade.direction === 'BUY') {
+                                        newTp = currentTp + priceIncrement
+                                      } else {
+                                        newTp = currentTp - priceIncrement // For SELL, TP is lower price
+                                      }
                                     } else {
-                                      newTp = trade.price_open - priceIncrement // For SELL, TP is lower price
+                                      // TP is not set, start at entry/profit + increment
+                                      let basePrice = trade.price_open
+                                      if (tpCalculationBase === 'profit') {
+                                        const currentProfit = parseFloat(trade.profit) || 0
+                                        basePrice = profitToPrice(trade, currentProfit)
+                                      }
+                                      if (trade.direction === 'BUY') {
+                                        newTp = trade.price_open + priceIncrement
+                                      } else {
+                                        newTp = trade.price_open - priceIncrement // For SELL, TP is lower price
+                                      }
                                     }
                                   }
                                   const newTpValue = parseFloat(newTp.toFixed(2))
@@ -3801,24 +3862,33 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                                 onContextMenu={async (e) => {
                                   e.preventDefault()
                                   e.stopPropagation()
-                                  // Decrement SL by $5 (or price equivalent) - make it more negative
-                                  const priceDecrement = getPriceEquivalent(trade, 5)
-                                  // If SL is not set, start at entry price - $5, otherwise subtract $5 from current
-                                  const currentSl = getSlTpValue(trade, 'sl')
+                                  // Decrement SL by configured amount based on selected base (make it more negative)
                                   let newSl
-                                  if (currentSl) {
-                                    // SL is already set, subtract $5 from it
-                                    if (trade.direction === 'BUY') {
-                                      newSl = currentSl - priceDecrement // For BUY, SL is lower price
-                                    } else {
-                                      newSl = currentSl + priceDecrement // For SELL, SL is higher price
+                                  if (slTpDisplayMode === 'currency') {
+                                    const amount = slIncrement
+                                    let baseProfit = 0
+                                    if (slCalculationBase === 'profit') {
+                                      baseProfit = parseFloat(trade.profit) || 0
                                     }
+                                    newSl = profitToPrice(trade, baseProfit + amount)
                                   } else {
-                                    // SL is not set, start at entry price - $5
-                                    if (trade.direction === 'BUY') {
-                                      newSl = trade.price_open - priceDecrement // For BUY, SL is lower price
+                                    const priceDecrement = getPriceEquivalent(trade, slIncrement)
+                                    // If SL is not set, start at entry/profit - increment, otherwise subtract increment from current
+                                    const currentSl = getSlTpValue(trade, 'sl')
+                                    if (currentSl) {
+                                      // SL is already set, subtract $5 from it
+                                      if (trade.direction === 'BUY') {
+                                        newSl = currentSl - priceDecrement // For BUY, SL is lower price
+                                      } else {
+                                        newSl = currentSl + priceDecrement // For SELL, SL is higher price
+                                      }
                                     } else {
-                                      newSl = trade.price_open + priceDecrement // For SELL, SL is higher price
+                                      // SL is not set, start at entry price - $5
+                                      if (trade.direction === 'BUY') {
+                                        newSl = trade.price_open - priceDecrement // For BUY, SL is lower price
+                                      } else {
+                                        newSl = trade.price_open + priceDecrement // For SELL, SL is higher price
+                                      }
                                     }
                                   }
                                   const newSlValue = parseFloat(newSl.toFixed(2))
@@ -3990,10 +4060,10 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                                   await window.addUserMessage(`Cancelled close with TP for trade #${ticket}.`, 'note')
                                 }
                                   } else {
-                                    // Set TP to +$5 increment and schedule close with TP
+                                    // Set TP to increment and schedule close with TP
                                     try {
-                                      // First increment the TP by $5
-                                      const priceIncrement = getPriceEquivalent(trade, 5)
+                                      // First increment the TP by configured amount
+                                      const priceIncrement = getPriceEquivalent(trade, tpIncrement)
                                       const currentTp = getSlTpValue(trade, 'tp') || trade.price_open
                                       let newTp
                                       if (trade.direction === 'BUY') {
