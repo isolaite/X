@@ -633,9 +633,21 @@ class MT5Adapter(BrokerAdapter):
             }
             
             result = mt5.order_send(request)
-            return result.retcode == mt5.TRADE_RETCODE_DONE
+            # Handle None result (MT5 not initialized or critical error)
+            if result is None:
+                last_error = mt5.last_error() if hasattr(mt5, 'last_error') else None
+                self.logger.error(f"MT5 order_send returned None while closing position {ticket}. Last error: {last_error}")
+                return False
+
+            # Check retcode and log detailed reason if not successful
+            if result.retcode != mt5.TRADE_RETCODE_DONE:
+                comment = getattr(result, 'comment', None)
+                self.logger.error(f"Failed to close position {ticket}: MT5 retcode={result.retcode}, comment={comment}")
+                return False
+
+            return True
         except Exception as e:
-            self.logger.error(f"Failed to close position {ticket}: {e}")
+            self.logger.error(f"Failed to close position {ticket}: {e}", exc_info=True)
             return False
     
     def close_all_positions(self, symbol: Optional[str] = None) -> int:

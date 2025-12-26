@@ -5,6 +5,7 @@ Add these routes to the main app.py file.
 import os
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from pydantic import BaseModel
 from typing import Optional, Dict, Any
 
 from .account_manager import account_manager
@@ -15,6 +16,11 @@ manual_trading_router = APIRouter(tags=["manual-trading"])
 
 # Security instance for authentication
 security = HTTPBasic()
+
+# Pydantic model for trade payload
+class TradePayload(BaseModel):
+    volume: Optional[float] = 0.01
+    symbol: Optional[str] = 'XAUUSD'
 
 def authenticate(credentials: HTTPBasicCredentials = Depends(security)):
     """
@@ -63,7 +69,7 @@ def manual_connect_account(account_id: str, user=Depends(authenticate)):
 @manual_trading_router.delete("/accounts/{account_id}/disconnect")
 def manual_disconnect_account(account_id: str, user=Depends(authenticate)):
     """Disconnect an account from manual trading."""
-    return account_manager.disconnect_account(account_id)
+    return account_manager.disconnect_.account(account_id)
 
 
 @manual_trading_router.get("/accounts/{account_id}/status")
@@ -100,8 +106,7 @@ def manual_trade_endpoint(
 @manual_trading_router.post("/accounts/{account_id}/buy")
 def manual_buy(
     account_id: str,
-    volume: Optional[float] = 0.01,
-    symbol: Optional[str] = 'XAUUSD',
+    payload: TradePayload,
     user=Depends(authenticate)
 ):
     """Place a buy order manually."""
@@ -110,12 +115,12 @@ def manual_buy(
     
     logger.info(f"[DEBUG] manual_buy called with:")
     logger.info(f"  - account_id: {account_id}")
-    logger.info(f"  - volume: {volume}")
-    logger.info(f"  - symbol: {symbol}")
+    logger.info(f"  - volume: {payload.volume}")
+    logger.info(f"  - symbol: {payload.symbol}")
     logger.info(f"  - user: {user}")
     
     try:
-        result = account_manager.manual_trade(account_id, "buy", volume=volume, symbol=symbol)
+        result = account_manager.manual_trade(account_id, "buy", volume=payload.volume, symbol=payload.symbol)
         logger.info(f"[DEBUG] manual_buy successful: {result}")
         return result
     except Exception as e:
@@ -128,8 +133,7 @@ def manual_buy(
 @manual_trading_router.post("/accounts/{account_id}/sell")
 def manual_sell(
     account_id: str,
-    volume: Optional[float] = 0.01,
-    symbol: Optional[str] = 'XAUUSD',
+    payload: TradePayload,
     user=Depends(authenticate)
 ):
     """Place a sell order manually."""
@@ -138,12 +142,12 @@ def manual_sell(
     
     logger.info(f"[DEBUG] manual_sell called with:")
     logger.info(f"  - account_id: {account_id}")
-    logger.info(f"  - volume: {volume}")
-    logger.info(f"  - symbol: {symbol}")
+    logger.info(f"  - volume: {payload.volume}")
+    logger.info(f"  - symbol: {payload.symbol}")
     logger.info(f"  - user: {user}")
     
     try:
-        result = account_manager.manual_trade(account_id, "sell", volume=volume, symbol=symbol)
+        result = account_manager.manual_trade(account_id, "sell", volume=payload.volume, symbol=payload.symbol)
         logger.info(f"[DEBUG] manual_sell successful: {result}")
         return result
     except Exception as e:

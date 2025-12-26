@@ -165,36 +165,11 @@ Write-Host "[3/4] Starting Backend Server..." -ForegroundColor Yellow
 
 # Check for virtual environment
 # venv should be in backend directory
-$backendDir = if (Test-Path (Join-Path $backendPath "backend")) { 
-    Join-Path $backendPath "backend" 
-} else { 
-    $backendPath 
-}
-$venvPath = Join-Path $backendDir "venv"
+$venvPath = Join-Path $PSScriptRoot "venv" # Assuming venv is in the project root
 $venvPython = Join-Path $venvPath "Scripts\python.exe"
-$requirementsFile = Join-Path $backendDir "requirements.txt"
+$requirementsFile = Join-Path $PSScriptRoot "requirements.txt"
 
 # Ensure virtual environment exists
-if (-not (Test-Path $venvPython)) {
-    Write-Host "Virtual environment not found. Creating it..." -ForegroundColor Yellow
-    $pythonCmd = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "py" }
-    if (-not (Get-Command $pythonCmd -ErrorAction SilentlyContinue)) {
-        Write-Host "ERROR: Python not found. Please install Python 3.11 or later." -ForegroundColor Red
-        Write-Host "Press any key to exit..."
-        $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
-        exit 1
-    }
-    
-    Write-Host "Creating virtual environment at: $venvPath" -ForegroundColor Gray
-    & $pythonCmd -m venv $venvPath
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "ERROR: Failed to create virtual environment" -ForegroundColor Red
-        Write-Host "Press any key to exit..."
-        $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
-        exit 1
-    }
-    Write-Host "Virtual environment created successfully" -ForegroundColor Green
-}
 
 # Install/upgrade requirements
 if (Test-Path $requirementsFile) {
@@ -412,10 +387,10 @@ if (Test-Path $envFile) {
 # Always use virtual environment Python (we created it above if it didn't exist)
 if (Test-Path $venvPython) {
     Write-Host "Using virtual environment: $venvPath" -ForegroundColor Green
-    $backendCommand = "Write-Host 'Starting Backend Server...' -ForegroundColor Green; Write-Host 'Working directory: $uvicornWorkingDir' -ForegroundColor Gray; Write-Host 'App module: $appModule' -ForegroundColor Gray; & '$venvPython' -m uvicorn $appModule --host 0.0.0.0 --port $backendPort --reload"
+    $backendCommand = "Write-Host 'Starting Backend Server...' -ForegroundColor Green; Write-Host 'Working directory: $uvicornWorkingDir' -ForegroundColor Gray; Write-Host 'App module: $appModule' -ForegroundColor Gray; . '$venvPath\Scripts\activate.ps1' ; & '$venvPython' -m uvicorn $appModule --host 0.0.0.0 --port $backendPort --reload"
 } else {
     Write-Host "ERROR: Virtual environment Python not found at: $venvPython" -ForegroundColor Red
-    Write-Host "Please ensure the virtual environment was created successfully." -ForegroundColor Yellow
+    Write-Host "Please ensure the virtual environment was created successfully by running 'python -m venv venv' in the project root." -ForegroundColor Yellow
     Write-Host "Press any key to exit..."
     $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
     exit 1

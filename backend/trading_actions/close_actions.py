@@ -93,45 +93,64 @@ def close_buys(account_id: str, broker) -> dict:
         return {'success': False, 'closed': 0, 'total': 0, 'errors': [str(e)]}
 
 
-def close_all(account_id: str, broker) -> dict:
+def close_all(account_id: str, broker, debug: bool = False) -> dict:
     """
     Close all positions for an account.
     Works independently of bot/strategy.
-    
+
     Args:
         account_id: Account ID
         broker: Broker adapter instance
-        
+        debug: If True, include per-ticket 'details' list with status for each position
+
     Returns:
-        dict: {'success': bool, 'closed': int, 'errors': list}
+        dict: {'success': bool, 'closed': int, 'total': int, 'errors': list, 'details': list}
     """
     try:
         positions = broker.get_positions()
-        
+
         closed = 0
         errors = []
-        
+        details = []
+
         for pos in positions:
             try:
-                if broker.close_position(pos.ticket):
+                ticket = getattr(pos, 'ticket', None)
+                symbol = getattr(pos, 'symbol', None)
+                logger.info(f"Attempting to close position {ticket} (symbol={symbol}) for account {account_id}")
+                result = broker.close_position(ticket)
+
+                details.append({
+                    'ticket': ticket,
+                    'symbol': symbol,
+                    'closed': bool(result)
+                })
+
+                if result:
                     closed += 1
-                    logger.info(f"Closed position {pos.ticket} for account {account_id}")
+                    logger.info(f"Closed position {ticket} for account {account_id}")
                 else:
-                    errors.append(f"Failed to close position {pos.ticket}")
+                    err = f"Failed to close position {ticket}"
+                    errors.append(err)
+                    logger.warning(err)
             except Exception as e:
-                error_msg = f"Error closing position {pos.ticket}: {str(e)}"
+                error_msg = f"Error closing position {ticket}: {str(e)}"
                 errors.append(error_msg)
-                logger.error(error_msg)
-        
-        return {
+                details.append({'ticket': ticket, 'symbol': symbol, 'closed': False, 'error': str(e)})
+                logger.error(error_msg, exc_info=True)
+
+        result = {
             'success': closed > 0,
             'closed': closed,
             'total': len(positions),
-            'errors': errors
+            'errors': errors,
+            'details': details
         }
+
+        return result
     except Exception as e:
         logger.error(f"Error in close_all for account {account_id}: {e}", exc_info=True)
-        return {'success': False, 'closed': 0, 'total': 0, 'errors': [str(e)]}
+        return {'success': False, 'closed': 0, 'total': 0, 'errors': [str(e)], 'details': []}
 
 
 def close_position(account_id: str, broker, ticket: int) -> dict:

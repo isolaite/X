@@ -67,3 +67,19 @@ def get_db_config(direct_postgres: bool = False) -> dict:
         "password": get_db_password(),
     }
     return cfg
+
+
+def skip_account_auto_reconnect() -> bool:
+    """Return True if auto-reconnect should be skipped.
+
+    Reads the following environment variables (any truthy value):
+    - SKIP_ACCOUNT_AUTO_RECONNECT
+    - APP_TEST_MODE
+    - CI
+
+    Values considered truthy: '1', 'true', 'yes', 'on' (case-insensitive).
+    """
+    val = os.getenv("SKIP_ACCOUNT_AUTO_RECONNECT") or os.getenv("APP_TEST_MODE") or os.getenv("CI")
+    if not val:
+        return False
+    return str(val).strip().lower() in ("1", "true", "yes", "on")

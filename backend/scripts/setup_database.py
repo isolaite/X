@@ -24,7 +24,8 @@ def create_database():
     db_password = os.environ.get("DB_PASS")
     db_host = os.environ.get("DB_HOST", "localhost")
     db_port = int(os.environ.get("DB_PORT", "5432"))
-    
+    logger.info(f"DEBUG (create_database): DB_HOST={db_host}, DB_PORT={db_port}, DB_USER={db_user}, DB_PASS={'*' * len(db_password) if db_password else 'None'}")
+
     if not db_password:
         logger.error("DB_PASS environment variable is required.")
         return False
@@ -69,7 +70,8 @@ def run_schema_migration(schema_file):
     db_password = os.environ.get("DB_PASS")
     db_host = os.environ.get("DB_HOST", "localhost")
     db_port = int(os.environ.get("DB_PORT", "5432"))
-    
+    logger.info(f"DEBUG (run_schema_migration): DB_HOST={db_host}, DB_PORT={db_port}, DB_USER={db_user}, DB_PASS={'*' * len(db_password) if db_password else 'None'}")
+
     if not db_password:
         logger.error("DB_PASS environment variable is required.")
         return False

@@ -7,7 +7,7 @@ import sys
 import asyncio
 from pathlib import Path
 from typing import Optional, List, Any, Dict
-from fastapi import FastAPI, Depends, HTTPException, status, WebSocket
+from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, Query
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -89,42 +89,47 @@ async def startup_event():
     broker_cache.cache_ttl = cache_ttl
     broker_cache.max_cache_size = max_cache
 
-    # Auto-reconnect previously connected accounts
+    # Auto-reconnect previously connected accounts (skippable via env)
     if db_password:
         try:
-            logger.info("Checking for previously connected accounts to auto-reconnect...")
-            with get_db_connection() as conn:
-                with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    # Get all accounts that were connected (have credentials saved)
-                    cur.execute("""
-                        SELECT id, broker_type, mt5_login, ctrader_account_id
-                        FROM trade_control.accounts
-                        WHERE (broker_type = 'mt5' AND mt5_login IS NOT NULL)
-                           OR (broker_type = 'ctrader' AND ctrader_account_id IS NOT NULL)
-                        ORDER BY updated_at DESC
-                    """)
-                    accounts = cur.fetchall()
+            from backend.env import skip_account_auto_reconnect
 
-                    if accounts:
-                        logger.info(f"Found {len(accounts)} previously connected accounts, reconnecting...")
-                        account_manager = AccountManager()
+            if skip_account_auto_reconnect():
+                logger.info("SKIP_ACCOUNT_AUTO_RECONNECT set — skipping auto-reconnect of previously connected accounts on startup")
+            else:
+                logger.info("Checking for previously connected accounts to auto-reconnect...")
+                with get_db_connection() as conn:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        # Get all accounts that were connected (have credentials saved)
+                        cur.execute("""
+                            SELECT id, broker_type, mt5_login, ctrader_account_id
+                            FROM trade_control.accounts
+                            WHERE (broker_type = 'mt5' AND mt5_login IS NOT NULL)
+                               OR (broker_type = 'ctrader' AND ctrader_account_id IS NOT NULL)
+                            ORDER BY updated_at DESC
+                        """)
+                        accounts = cur.fetchall()
 
-                        for account in accounts:
-                            try:
-                                account_id = account['id']
-                                logger.info(f"Auto-reconnecting account: {account_id} ({account['broker_type']})")
+                        if accounts:
+                            logger.info(f"Found {len(accounts)} previously connected accounts, reconnecting...")
+                            account_manager = AccountManager()
 
-                                # Connect account for manual trading (creates AccountListener)
-                                result = account_manager.connect_account_for_manual_trading(account_id, None)
+                            for account in accounts:
+                                try:
+                                    account_id = account['id']
+                                    logger.info(f"Auto-reconnecting account: {account_id} ({account['broker_type']})")
 
-                                if result and result.get('ok'):
-                                    logger.info(f"✅ Auto-reconnected account: {account_id}")
-                                else:
-                                    logger.warning(f"Failed to auto-reconnect account: {account_id}")
-                            except Exception as e:
-                                logger.warning(f"Error auto-reconnecting account {account.get('id')}: {e}")
-                    else:
-                        logger.info("No previously connected accounts found")
+                                    # Connect account for manual trading (creates AccountListener)
+                                    result = account_manager.connect_account_for_manual_trading(account_id, None)
+
+                                    if result and result.get('ok'):
+                                        logger.info(f"✅ Auto-reconnected account: {account_id}")
+                                    else:
+                                        logger.warning(f"Failed to auto-reconnect account: {account_id}")
+                                except Exception as e:
+                                    logger.warning(f"Error auto-reconnecting account {account.get('id')}: {e}")
+                        else:
+                            logger.info("No previously connected accounts found")
         except Exception as e:
             logger.warning(f"Could not auto-reconnect accounts: {e}")
 
@@ -2225,8 +2230,11 @@ def api_force_trade(req: ForceTradeRequest, user=Depends(authenticate)):
 
 
 @app.post("/api/accounts/{account_id}/close_all")
-def api_close_all(account_id: str, user=Depends(authenticate)):
-    """Close all positions. Works with or without bot running."""
+def api_close_all(account_id: str, debug: bool = Query(False), user=Depends(authenticate)):
+    """Close all positions. Works with or without bot running.
+
+    If `debug=true` is provided, return per-ticket close results in `details` for diagnostics.
+    """
     from backend.trading_actions import close_all
     
     # Try to get broker from manually connected account or running bot
@@ -2234,7 +2242,18 @@ def api_close_all(account_id: str, user=Depends(authenticate)):
     if not broker:
         raise HTTPException(status_code=500, detail="Broker not connected. Please connect your account first.")
     
-    result = close_all(account_id, broker)
+    result = close_all(account_id, broker, debug=debug)
+
+    # If debug requested, always return status 200 with details to aid diagnostics
+    if debug:
+        return {
+            "ok": result.get('success', False),
+            "closed": result.get('closed', 0),
+            "total": result.get('total', 0),
+            "errors": result.get('errors', []),
+            "details": result.get('details', [])
+        }
+
     if result['success']:
         return {"ok": True, "closed": result['closed'], "total": result['total']}
     else:
