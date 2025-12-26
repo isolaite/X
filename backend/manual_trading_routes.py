@@ -22,6 +22,11 @@ class TradePayload(BaseModel):
     volume: Optional[float] = 0.01
     symbol: Optional[str] = 'XAUUSD'
 
+class TradeActionPayload(BaseModel):
+    action: str
+    volume: Optional[float] = 0.01
+    symbol: Optional[str] = 'XAUUSD'
+
 def authenticate(credentials: HTTPBasicCredentials = Depends(security)):
     """
     Authenticate user against database.
@@ -87,20 +92,34 @@ def list_connected_accounts(user=Depends(authenticate)):
 
 @manual_trading_router.post("/accounts/{account_id}/trade")
 def manual_trade_endpoint(
-    account_id: str, 
-    action: str,
-    volume: Optional[float] = None,
-    symbol: Optional[str] = None,
+    account_id: str,
+    payload: TradeActionPayload,
     user=Depends(authenticate)
 ):
-    """Perform manual trading on a connected account."""
+    """Perform a generic manual trading action on a connected account."""
     kwargs = {}
-    if volume is not None:
-        kwargs['volume'] = volume
-    if symbol is not None:
-        kwargs['symbol'] = symbol
-    
-    return account_manager.manual_trade(account_id, action, **kwargs)
+    if payload.volume is not None:
+        kwargs['volume'] = payload.volume
+    if payload.symbol is not None:
+        kwargs['symbol'] = payload.symbol
+
+    # Log the action
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.info(f"[DEBUG] manual_trade_endpoint called with:")
+    logger.info(f"  - account_id: {account_id}")
+    logger.info(f"  - action: {payload.action}")
+    logger.info(f"  - volume: {payload.volume}")
+    logger.info(f"  - symbol: {payload.symbol}")
+    logger.info(f"  - user: {user}")
+
+    try:
+        result = account_manager.manual_trade(account_id, payload.action, **kwargs)
+        logger.info(f"[DEBUG] manual_trade_endpoint successful: {result}")
+        return result
+    except Exception as e:
+        logger.error(f"[DEBUG] manual_trade_endpoint error: {e}", exc_info=True)
+        raise
 
 
 @manual_trading_router.post("/accounts/{account_id}/buy")

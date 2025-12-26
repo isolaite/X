@@ -1,57 +1,56 @@
-import React, { useState } from 'react'
-import { forceTrade, closeBuys, closeSells, closeAll } from '../api'
+import React, { useState } from 'react';
+import { api } from '../api';
 
 function TradingControls({ accountId, currentPrice, onTrade }) {
-  const [volume, setVolume] = useState(0.01)
-  const [direction, setDirection] = useState('BUY')
+  const [volume, setVolume] = useState(0.01);
 
   const handleBuy = async () => {
     try {
-      await forceTrade(accountId, 'BUY', volume, false)
-      onTrade()
+      await api.manualBuy(accountId, volume);
+      if (onTrade) onTrade();
     } catch (error) {
-      console.error('Failed to place BUY order:', error)
+      console.error('Failed to place BUY order:', error);
     }
-  }
+  };
 
   const handleSell = async () => {
     try {
-      await forceTrade(accountId, 'SELL', volume, false)
-      onTrade()
+      await api.manualSell(accountId, volume);
+      if (onTrade) onTrade();
     } catch (error) {
-      console.error('Failed to place SELL order:', error)
+      console.error('Failed to place SELL order:', error);
     }
-  }
+  };
 
   const handleCloseBuys = async () => {
     try {
-      await closeBuys(accountId)
-      onTrade()
+      await api.manualCloseBuys(accountId);
+      if (onTrade) onTrade();
     } catch (error) {
-      console.error('Failed to close buys:', error)
+      console.error('Failed to close buys:', error);
     }
-  }
+  };
 
   const handleCloseSells = async () => {
     try {
-      await closeSells(accountId)
-      onTrade()
+      await api.manualCloseSells(accountId);
+      if (onTrade) onTrade();
     } catch (error) {
-      console.error('Failed to close sells:', error)
+      console.error('Failed to close sells:', error);
     }
-  }
+  };
 
   const handleCloseAll = async () => {
     try {
-      await closeAll(accountId)
-      onTrade()
+      await api.manualCloseAll(accountId);
+      if (onTrade) onTrade();
     } catch (error) {
-      console.error('Failed to close all:', error)
+      console.error('Failed to close all:', error);
     }
-  }
+  };
 
-  const bidPrice = currentPrice ? (currentPrice - 0.1).toFixed(2) : '4299.72'
-  const askPrice = currentPrice ? (currentPrice + 0.1).toFixed(2) : '4300.12'
+  const bidPrice = currentPrice ? (currentPrice - 0.1).toFixed(2) : '4299.72';
+  const askPrice = currentPrice ? (currentPrice + 0.1).toFixed(2) : '4300.12';
 
   return (
     <div className="trading-controls-bar">
@@ -100,8 +99,7 @@ function TradingControls({ accountId, currentPrice, onTrade }) {
         </button>
       </div>
     </div>
-  )
+  );
 }
 
-export default TradingControls
-
+export default TradingControls;

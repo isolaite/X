@@ -250,7 +250,7 @@ function FloatingTradeController({ accountId, accountInfo, currentPrice, trades 
   // Handlers
   const handleBuy = async () => {
     try {
-      await api.buy(accountId)
+      await api.manualBuy(accountId, volume, symbol)
       if (onRefresh) onRefresh()
     } catch (error) {
       console.error('Buy error:', error)
@@ -259,7 +259,7 @@ function FloatingTradeController({ accountId, accountInfo, currentPrice, trades 
 
   const handleSell = async () => {
     try {
-      await api.sell(accountId)
+      await api.manualSell(accountId, volume, symbol)
       if (onRefresh) onRefresh()
     } catch (error) {
       console.error('Sell error:', error)
@@ -268,7 +268,7 @@ function FloatingTradeController({ accountId, accountInfo, currentPrice, trades 
 
   const handleCloseBuys = async () => {
     try {
-      await api.closeBuys(accountId)
+      await api.manualCloseBuys(accountId)
       if (onRefresh) onRefresh()
     } catch (error) {
       console.error('Close buys error:', error)
@@ -277,7 +277,7 @@ function FloatingTradeController({ accountId, accountInfo, currentPrice, trades 
 
   const handleCloseSells = async () => {
     try {
-      await api.closeSells(accountId)
+      await api.manualCloseSells(accountId)
       if (onRefresh) onRefresh()
     } catch (error) {
       console.error('Close sells error:', error)
@@ -286,7 +286,7 @@ function FloatingTradeController({ accountId, accountInfo, currentPrice, trades 
 
   const handleCloseAll = async () => {
     try {
-      await api.closeAll(accountId)
+      await api.manualCloseAll(accountId)
       if (onRefresh) onRefresh()
     } catch (error) {
       console.error('Close all error:', error)
