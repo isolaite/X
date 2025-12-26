@@ -384,10 +384,11 @@ if (Test-Path $envFile) {
     Write-Host "Database connection may fail. Ensure .env file exists with DB_PASS set." -ForegroundColor Yellow
 }
 
+
 # Always use virtual environment Python (we created it above if it didn't exist)
 if (Test-Path $venvPython) {
     Write-Host "Using virtual environment: $venvPath" -ForegroundColor Green
-    $backendCommand = "Write-Host 'Starting Backend Server...' -ForegroundColor Green; Write-Host 'Working directory: $uvicornWorkingDir' -ForegroundColor Gray; Write-Host 'App module: $appModule' -ForegroundColor Gray; . '$venvPath\Scripts\activate.ps1' ; & '$venvPython' -m uvicorn $appModule --host 0.0.0.0 --port $backendPort --reload"
+    $backendCommand = "Write-Host 'Starting Backend Server...' -ForegroundColor Green; Write-Host 'Working directory: $uvicornWorkingDir' -ForegroundColor Gray; Write-Host 'App module: $appModule' -ForegroundColor Gray; . '$venvPath\\Scripts\\activate.ps1' ; & '$venvPython' -m uvicorn $appModule --host 0.0.0.0 --port $backendPort --reload"
 } else {
     Write-Host "ERROR: Virtual environment Python not found at: $venvPython" -ForegroundColor Red
     Write-Host "Please ensure the virtual environment was created successfully by running 'python -m venv venv' in the project root." -ForegroundColor Yellow
@@ -396,8 +397,35 @@ if (Test-Path $venvPython) {
     exit 1
 }
 
-Write-Host "Starting backend from: $uvicornWorkingDir" -ForegroundColor Gray
-Start-Process powershell -ArgumentList "-NoExit", "-Command", $backendCommand -WorkingDirectory $uvicornWorkingDir
+# Log backend output to a file for troubleshooting
+$backendLog = Join-Path $backendPath "backend_server.log"
+Write-Host "Logging backend output to: $backendLog" -ForegroundColor Gray
+
+# Start backend and capture process object for monitoring
+$backendProc = Start-Process powershell -ArgumentList "-NoExit", "-Command", "$backendCommand | Tee-Object -FilePath '$backendLog'" -WorkingDirectory $uvicornWorkingDir -PassThru
+Start-Sleep -Seconds 5
+
+# Check if backend started successfully by scanning log for Uvicorn startup or errors
+if (Test-Path $backendLog) {
+    $logContent = Get-Content $backendLog -Raw
+    if ($logContent -match "Uvicorn running on" -and $logContent -notmatch "ERROR" -and $logContent -notmatch "Traceback") {
+        Write-Host "Backend started successfully on port $backendPort." -ForegroundColor Green
+    } elseif ($logContent -match "Address already in use") {
+        Write-Host "ERROR: Backend failed to start - port $backendPort is already in use." -ForegroundColor Red
+        Write-Host "Check for other processes using this port or restart your computer." -ForegroundColor Yellow
+        Stop-Process -Id $backendProc.Id -Force -ErrorAction SilentlyContinue
+        exit 1
+    } elseif ($logContent -match "ModuleNotFoundError" -or $logContent -match "ImportError" -or $logContent -match "Traceback") {
+        Write-Host "ERROR: Backend failed to start due to import or Python error." -ForegroundColor Red
+        Write-Host "See $backendLog for details." -ForegroundColor Yellow
+        Stop-Process -Id $backendProc.Id -Force -ErrorAction SilentlyContinue
+        exit 1
+    } else {
+        Write-Host "WARNING: Backend may not have started correctly. Check $backendLog for details." -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "ERROR: Backend log file not found. Backend may not have started." -ForegroundColor Red
+}
 
 # 4. Start Frontend
 Write-Host ""

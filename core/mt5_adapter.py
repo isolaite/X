@@ -767,54 +767,29 @@ class MT5Adapter(BrokerAdapter):
             return None
 
     def get_dom_data(self, symbol: str) -> Optional[Dict[str, Any]]:
-        """Get current DOM data for a symbol (MT5).
-        
-        Note: MT5 doesn't provide real Level 2 DOM data, so we create a basic
-        representation using current bid/ask from tick data.
-        """
+        """Get real DOM/order book data for a symbol (MT5). Returns None if not available."""
         if not self.is_connected():
             return None
-        
-        # Get current tick for bid/ask prices
-        tick = mt5.symbol_info_tick(symbol)
-        if tick is None:
-            return {"bids": [], "asks": []}
-        
-        # Get recent bar for volume estimation
-        rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M1, 0, 1)
-        volume = 100  # Default volume
-        if rates is not None and len(rates) > 0:
-            bar = rates[0]
-            tick_vol = int(bar['tick_volume']) if 'tick_volume' in bar.dtype.names else 100
-            volume = max(tick_vol // 10, 10)  # Estimate volume per level
-        
-        # Create basic DOM with bid/ask spread
-        # MT5 provides bid and ask, we'll create 5 levels around them
-        bids = []
-        asks = []
-        
-        symbol_info = mt5.symbol_info(symbol)
-        if symbol_info:
-            point = symbol_info.point
-            
-            # Create 5 bid levels below current bid
-            for i in range(5):
-                bids.append({
-                    "price": tick.bid - (i * point * 10),
-                    "volume": volume - (i * 10)
-                })
-            
-            # Create 5 ask levels above current ask
-            for i in range(5):
-                asks.append({
-                    "price": tick.ask + (i * point * 10),
-                    "volume": volume - (i * 10)
-                })
-        
-        return {
-            "bids": bids,
-            "asks": asks
-        }
+        try:
+            book = mt5.market_book_get(symbol)
+            if not book or len(book) == 0:
+                # No real order book data available
+                return None
+            bids = []
+            asks = []
+            for level in book:
+                if hasattr(level, 'type') and hasattr(level, 'price') and hasattr(level, 'volume'):
+                    if level.type == mt5.BOOK_TYPE_ASK:
+                        asks.append({"price": level.price, "volume": level.volume})
+                    elif level.type == mt5.BOOK_TYPE_BID:
+                        bids.append({"price": level.price, "volume": level.volume})
+            # Sort bids descending, asks ascending
+            bids = sorted(bids, key=lambda x: -x["price"])
+            asks = sorted(asks, key=lambda x: x["price"])
+            return {"bids": bids, "asks": asks}
+        except Exception as e:
+            self.logger.error(f"Error fetching real DOM/order book for {symbol}: {e}")
+            return None
 
     def subscribe_to_ticks(self, symbol: str):
         """Subscribe to tick data for a symbol to build footprint chart."""

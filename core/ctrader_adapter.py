@@ -506,10 +506,42 @@ class CTraderAdapter(BrokerAdapter):
             self.logger.error(f"Error handling account auth response: {e}")
     
     def _handle_position_report(self, response):
-        """Handle position-related messages (to be implemented)."""
+        """Handle position-related messages and update position cache."""
         try:
-            # This method will be implemented when we identify the correct position message type
-            self.logger.debug("Position report received (not yet fully implemented)")
+            # ProtoOAPosition is the expected type for position updates
+            # response can be a single position or a list
+            from core.broker_adapter import Position
+            positions = []
+            if hasattr(response, 'position'):
+                # Single position
+                positions = [response.position]
+            elif hasattr(response, 'positions'):
+                # List of positions
+                positions = response.positions
+            else:
+                positions = [response]
+
+            for pos in positions:
+                try:
+                    p = Position(
+                        ticket=pos.positionId,
+                        symbol=pos.symbolName,
+                        type=0 if pos.tradeSide == 1 else 1,  # 1=BUY, 2=SELL
+                        volume=pos.volume,
+                        price_open=pos.openPrice,
+                        price_current=pos.currentPrice,
+                        profit=pos.profit,
+                        swap=getattr(pos, 'swap', 0),
+                        sl=getattr(pos, 'stopLoss', 0),
+                        tp=getattr(pos, 'takeProfit', 0),
+                        time=int(getattr(pos, 'openTimestamp', 0) / 1000),
+                        magic=getattr(pos, 'magic', 0),
+                        comment=getattr(pos, 'comment', '')
+                    )
+                    self._position_cache[p.ticket] = p
+                except Exception as e:
+                    self.logger.error(f"Error parsing position: {e}")
+            self.logger.debug(f"Updated position cache: {list(self._position_cache.keys())}")
         except Exception as e:
             self.logger.error(f"Error handling position report: {e}")
     
@@ -648,35 +680,204 @@ class CTraderAdapter(BrokerAdapter):
         return None
     
     def get_symbol_info(self, symbol: str) -> Optional[SymbolInfo]:
-        """Get symbol information from cTrader."""
+        """Get symbol information from cTrader (live request if not cached)."""
         if not self._connected:
             return None
-        
+
         # Return cached symbol info if available
         if symbol in self._symbols_cache:
             return self._symbols_cache[symbol]
-        
-        # TODO: Implement symbol info request
-        self.logger.debug(f"Symbol info for {symbol} not implemented yet")
-        return None
+
+        symbol_id = self.symbol_to_id(symbol)
+        if symbol_id is None:
+            self.logger.warning(f"Unknown symbol: {symbol}")
+            return None
+
+        try:
+            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAGetSymbolByIdReq
+            request = ProtoOAGetSymbolByIdReq()
+            request.ctidTraderAccountId = int(self.account_id)
+            request.symbolId = symbol_id
+
+            # We'll use a threading.Event to wait for the response
+            response_event = threading.Event()
+            result_holder = {}
+
+            def handle_symbol_info(client, message):
+                try:
+                    from ctrader_open_api import Protobuf
+                    from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOASymbolByIdRes
+                    parsed = Protobuf.parse(message)
+                    if hasattr(parsed, 'payloadType'):
+                        response = Protobuf.extract(parsed)
+                        if isinstance(response, ProtoOASymbolByIdRes) and response.symbol.symbolId == symbol_id:
+                            s = response.symbol
+                            info = SymbolInfo(
+                                name=s.symbolName,
+                                point=10 ** -s.digits,
+                                digits=s.digits,
+                                volume_min=s.minVolume,
+                                volume_max=s.maxVolume,
+                                volume_step=s.stepVolume,
+                                trade_stops_level=getattr(s, 'tradeStopsLevel', 0),
+                                spread=getattr(s, 'spread', 0),
+                                contract_size=getattr(s, 'contractSize', 100000)
+                            )
+                            result_holder['info'] = info
+                            self._symbols_cache[symbol] = info
+                            response_event.set()
+                except Exception as e:
+                    self.logger.error(f"Error parsing symbol info: {e}")
+
+            # Temporarily override message handler
+            orig_handler = None
+            if hasattr(self._client, 'setMessageReceivedCallback'):
+                orig_handler = getattr(self._client, '_messageReceivedCallback', None)
+                self._client.setMessageReceivedCallback(handle_symbol_info)
+
+            if self._client and hasattr(self._client, 'send'):
+                self._client.send(request)
+                self.logger.info(f"Symbol info request sent for {symbol} (ID: {symbol_id})")
+                # Wait for up to 3 seconds for response
+                response_event.wait(timeout=3.0)
+
+            # Restore original handler
+            if orig_handler:
+                self._client.setMessageReceivedCallback(orig_handler)
+
+            return result_holder.get('info')
+        except Exception as e:
+            self.logger.error(f"Failed to fetch symbol info for {symbol}: {e}")
+            return None
     
     def get_tick(self, symbol: str) -> Optional[Tick]:
-        """Get current tick from cTrader."""
+        """Get current tick from cTrader (live request if not cached)."""
         if not self._connected:
             return None
-        
-        # TODO: Implement tick request
-        self.logger.debug(f"Tick for {symbol} not implemented yet")
-        return None
+
+        symbol_id = self.symbol_to_id(symbol)
+        if symbol_id is None:
+            self.logger.warning(f"Unknown symbol: {symbol}")
+            return None
+
+        # We'll use a threading.Event to wait for the response
+        response_event = threading.Event()
+        result_holder = {}
+
+        def handle_spot(client, message):
+            try:
+                from ctrader_open_api import Protobuf
+                from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOASpotEvent
+                parsed = Protobuf.parse(message)
+                if hasattr(parsed, 'payloadType'):
+                    response = Protobuf.extract(parsed)
+                    if isinstance(response, ProtoOASpotEvent) and response.symbolId == symbol_id:
+                        tick = Tick(
+                            symbol=symbol,
+                            time=int(response.timestamp / 1000),
+                            bid=response.bid,
+                            ask=response.ask,
+                            last=(response.bid + response.ask) / 2,
+                            volume=getattr(response, 'volume', 0)
+                        )
+                        result_holder['tick'] = tick
+                        response_event.set()
+            except Exception as e:
+                self.logger.error(f"Error parsing spot event: {e}")
+
+        # Temporarily override message handler
+        orig_handler = None
+        if hasattr(self._client, 'setMessageReceivedCallback'):
+            orig_handler = getattr(self._client, '_messageReceivedCallback', None)
+            self._client.setMessageReceivedCallback(handle_spot)
+
+        try:
+            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOASubscribeSpotsReq
+            request = ProtoOASubscribeSpotsReq()
+            request.ctidTraderAccountId = int(self.account_id)
+            request.symbolId.append(symbol_id)
+            if self._client and hasattr(self._client, 'send'):
+                self._client.send(request)
+                self.logger.info(f"Spot subscription request sent for tick: {symbol} (ID: {symbol_id})")
+                response_event.wait(timeout=2.0)
+        except Exception as e:
+            self.logger.error(f"Failed to request tick for {symbol}: {e}")
+
+        # Restore original handler
+        if orig_handler:
+            self._client.setMessageReceivedCallback(orig_handler)
+
+        return result_holder.get('tick')
     
     def get_rates(self, symbol: str, timeframe: int, count: int, start_pos: int = 0) -> Optional[List[Candle]]:
-        """Get historical candles from cTrader."""
+        """Get historical candles from cTrader (live request)."""
         if not self._connected:
             return None
-        
-        # TODO: Implement historical data request
-        self.logger.debug(f"Historical rates for {symbol} not implemented yet")
-        return None
+
+        symbol_id = self.symbol_to_id(symbol)
+        if symbol_id is None:
+            self.logger.warning(f"Unknown symbol: {symbol}")
+            return None
+
+        # Calculate time range for requested candles
+        now = int(time.time())
+        tf_sec = timeframe * 60  # timeframe in minutes
+        to_ts = now - (start_pos * tf_sec)
+        from_ts = to_ts - (count * tf_sec)
+
+        response_event = threading.Event()
+        result_holder = {}
+
+        def handle_candles(client, message):
+            try:
+                from ctrader_open_api import Protobuf
+                from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAGetTrendbarsRes
+                parsed = Protobuf.parse(message)
+                if hasattr(parsed, 'payloadType'):
+                    response = Protobuf.extract(parsed)
+                    if isinstance(response, ProtoOAGetTrendbarsRes) and response.symbolId == symbol_id:
+                        candles = []
+                        for bar in response.trendbar:
+                            candles.append(Candle(
+                                time=int(bar.timestamp / 1000),
+                                open=bar.open,
+                                high=bar.high,
+                                low=bar.low,
+                                close=bar.close,
+                                volume=bar.volume,
+                                spread=getattr(bar, 'spread', 0)
+                            ))
+                        result_holder['candles'] = candles
+                        response_event.set()
+            except Exception as e:
+                self.logger.error(f"Error parsing trendbars: {e}")
+
+        # Temporarily override message handler
+        orig_handler = None
+        if hasattr(self._client, 'setMessageReceivedCallback'):
+            orig_handler = getattr(self._client, '_messageReceivedCallback', None)
+            self._client.setMessageReceivedCallback(handle_candles)
+
+        try:
+            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAGetTrendbarsReq
+            request = ProtoOAGetTrendbarsReq()
+            request.ctidTraderAccountId = int(self.account_id)
+            request.symbolId = symbol_id
+            request.period = timeframe
+            request.fromTimestamp = from_ts * 1000
+            request.toTimestamp = to_ts * 1000
+            if self._client and hasattr(self._client, 'send'):
+                self._client.send(request)
+                self.logger.info(f"Trendbars request sent for {symbol} (ID: {symbol_id})")
+                response_event.wait(timeout=3.0)
+        except Exception as e:
+            self.logger.error(f"Failed to request trendbars for {symbol}: {e}")
+
+        # Restore original handler
+        if orig_handler:
+            self._client.setMessageReceivedCallback(orig_handler)
+
+        return result_holder.get('candles')
     
     def get_positions(self, symbol: Optional[str] = None, ticket: Optional[int] = None) -> List[Position]:
         """Get open positions from cTrader."""
@@ -707,46 +908,73 @@ class CTraderAdapter(BrokerAdapter):
         magic: Optional[int] = None,
         comment: str = ""
     ) -> OrderResult:
-        """Place order via cTrader."""
+        """Place order via cTrader and wait for broker confirmation."""
         if not self._connected:
             return OrderResult(success=False, error="Not connected to broker")
-        
+
+        symbol_id = self.symbol_to_id(symbol)
+        if symbol_id is None:
+            return OrderResult(success=False, error=f"Unknown symbol: {symbol}")
+
+        response_event = threading.Event()
+        result_holder = {}
+
+        def handle_order_response(client, message):
+            try:
+                from ctrader_open_api import Protobuf
+                from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOANewOrderRes, ProtoOAErrorRes
+                parsed = Protobuf.parse(message)
+                if hasattr(parsed, 'payloadType'):
+                    response = Protobuf.extract(parsed)
+                    if isinstance(response, ProtoOANewOrderRes) and response.symbolId == symbol_id:
+                        result_holder['ticket'] = response.orderId
+                        response_event.set()
+                    elif isinstance(response, ProtoOAErrorRes):
+                        result_holder['error'] = response.description
+                        response_event.set()
+            except Exception as e:
+                self.logger.error(f"Error parsing order response: {e}")
+
+        # Temporarily override message handler
+        orig_handler = None
+        if hasattr(self._client, 'setMessageReceivedCallback'):
+            orig_handler = getattr(self._client, '_messageReceivedCallback', None)
+            self._client.setMessageReceivedCallback(handle_order_response)
+
         try:
-            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOANewOrderSingle
-            
+            from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOANewOrderReq
             request = ProtoOANewOrderReq()
             request.ctidTraderAccountId = int(self.account_id)
-            request.symbolName = symbol
+            request.symbolId = symbol_id
             request.volume = volume
-            
-            # Set order type to market
             request.orderType = 1  # Market order
-            
-            # Set trade side
-            # Set trade side - cTrader uses different naming
-            request.tradeSide = 1 if direction == OrderDirection.BUY else 2  # 1=BUY, 2=SELL
-            
-            # Set SL/TP if provided
+            request.tradeSide = 1 if direction == OrderDirection.BUY else 2
             if sl:
                 request.stopLoss = sl
             if tp:
                 request.takeProfit = tp
-            
-            # Set comment
             if comment:
                 request.comment = comment
-            
             if self._client and hasattr(self._client, 'send'):
                 self._client.send(request)
                 self.logger.info(f"Order sent: {direction.value} {volume} {symbol}")
-                # Note: In real implementation, we'd wait for order response
-                return OrderResult(success=True, ticket=0)  # Placeholder ticket
-            else:
-                return OrderResult(success=False, error="Client not available")
-                
+                response_event.wait(timeout=5.0)
         except Exception as e:
             self.logger.error(f"Failed to place order: {e}")
+            if orig_handler:
+                self._client.setMessageReceivedCallback(orig_handler)
             return OrderResult(success=False, error=str(e))
+
+        # Restore original handler
+        if orig_handler:
+            self._client.setMessageReceivedCallback(orig_handler)
+
+        if 'ticket' in result_holder:
+            return OrderResult(success=True, ticket=result_holder['ticket'])
+        elif 'error' in result_holder:
+            return OrderResult(success=False, error=result_holder['error'])
+        else:
+            return OrderResult(success=False, error="No response from broker")
     
     def modify_position(
         self,
@@ -754,31 +982,65 @@ class CTraderAdapter(BrokerAdapter):
         sl: Optional[float] = None,
         tp: Optional[float] = None
     ) -> bool:
-        """Modify position SL/TP via cTrader."""
+        """Modify position SL/TP via cTrader and wait for broker confirmation."""
         if not self._connected:
             return False
-        
+
+        response_event = threading.Event()
+        result_holder = {}
+
+        def handle_modify_response(client, message):
+            try:
+                from ctrader_open_api import Protobuf
+                from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAAmendPositionSLTPRes, ProtoOAErrorRes
+                parsed = Protobuf.parse(message)
+                if hasattr(parsed, 'payloadType'):
+                    response = Protobuf.extract(parsed)
+                    if isinstance(response, ProtoOAAmendPositionSLTPRes) and response.positionId == ticket:
+                        result_holder['success'] = True
+                        response_event.set()
+                    elif isinstance(response, ProtoOAErrorRes):
+                        result_holder['error'] = response.description
+                        response_event.set()
+            except Exception as e:
+                self.logger.error(f"Error parsing modify response: {e}")
+
+        # Temporarily override message handler
+        orig_handler = None
+        if hasattr(self._client, 'setMessageReceivedCallback'):
+            orig_handler = getattr(self._client, '_messageReceivedCallback', None)
+            self._client.setMessageReceivedCallback(handle_modify_response)
+
         try:
             from ctrader_open_api.messages.OpenApiMessages_pb2 import ProtoOAAmendPositionSLTPReq
-            
             request = ProtoOAAmendPositionSLTPReq()
             request.ctidTraderAccountId = int(self.account_id)
-            request.orderId = ticket
-            
+            request.positionId = ticket
             if sl is not None:
                 request.stopLoss = sl
             if tp is not None:
                 request.takeProfit = tp
-            
             if self._client and hasattr(self._client, 'send'):
                 self._client.send(request)
                 self.logger.info(f"Position modification sent: ticket {ticket}, SL: {sl}, TP: {tp}")
-                return True
-            else:
-                return False
-                
+                response_event.wait(timeout=5.0)
         except Exception as e:
             self.logger.error(f"Failed to modify position {ticket}: {e}")
+            if orig_handler:
+                self._client.setMessageReceivedCallback(orig_handler)
+            return False
+
+        # Restore original handler
+        if orig_handler:
+            self._client.setMessageReceivedCallback(orig_handler)
+
+        if 'success' in result_holder:
+            return True
+        elif 'error' in result_holder:
+            self.logger.error(f"Failed to modify position {ticket}: {result_holder['error']}")
+            return False
+        else:
+            self.logger.error(f"No response from broker for modify_position {ticket}")
             return False
     
     def close_position(self, ticket: int, volume: Optional[float] = None) -> bool:

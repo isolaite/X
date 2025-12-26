@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react'
 import './HorizontalDOM.css'
 
+
 function HorizontalDOM({ accountId, symbol = 'XAUUSD', theme = 'dark', compact = false }) {
   const wsRef = useRef(null)
   const [domData, setDomData] = useState({
@@ -12,6 +13,7 @@ function HorizontalDOM({ accountId, symbol = 'XAUUSD', theme = 'dark', compact =
     askDepth: 0
   })
   const [isConnected, setIsConnected] = useState(false)
+  const [orderBookError, setOrderBookError] = useState("")
 
   useEffect(() => {
     if (!accountId) return
@@ -37,10 +39,21 @@ function HorizontalDOM({ accountId, symbol = 'XAUUSD', theme = 'dark', compact =
         try {
           const data = JSON.parse(event.data)
           
+
           if (data.error) {
             console.error('DOM WebSocket error:', data.error)
+            setOrderBookError(data.error)
+            setDomData({
+              bestBid: 0,
+              bestAsk: 0,
+              bestBidVolume: 0,
+              bestAskVolume: 0,
+              bidDepth: 0,
+              askDepth: 0
+            })
             return
           }
+          setOrderBookError("")
 
           const dom = data.dom || { bids: [], asks: [] }
           
@@ -77,6 +90,7 @@ function HorizontalDOM({ accountId, symbol = 'XAUUSD', theme = 'dark', compact =
       ws.onerror = (error) => {
         console.error('DOM WebSocket error:', error)
         setIsConnected(false)
+        setOrderBookError("WebSocket connection error. Please check backend and broker support.")
       }
 
       ws.onclose = () => {
@@ -140,7 +154,11 @@ function HorizontalDOM({ accountId, symbol = 'XAUUSD', theme = 'dark', compact =
       </div>
 
       {/* Connection Status Indicator */}
-      {!isConnected && (
+      {orderBookError ? (
+        <div className="dom-status-indicator dom-error-message" style={{ color: 'red', fontWeight: 600, padding: '12px' }}>
+          {orderBookError}
+        </div>
+      ) : !isConnected && (
         <div className="dom-status-indicator">
           <i className="fa-solid fa-circle-notch fa-spin"></i>
         </div>
