@@ -807,6 +807,17 @@ class MT5Adapter(BrokerAdapter):
             self._tick_collection_thread.start()
             self.logger.info(f"Started tick collection thread for MT5")
     
+    def unsubscribe_from_ticks(self, symbol: str):
+        """Unsubscribe from tick data for a symbol."""
+        if symbol in self._subscribed_symbols:
+            self._subscribed_symbols.discard(symbol)
+            self.logger.debug(f"Unsubscribed from {symbol} tick collection")
+            
+            # Stop tick collection thread if no more subscriptions
+            if len(self._subscribed_symbols) == 0:
+                self._tick_collection_active = False
+                self.logger.info(f"Stopped tick collection thread - no active subscriptions")
+    
     def _collect_ticks(self):
         """Background thread to collect ticks and aggregate footprint data using real MT5 volume."""
         import time
@@ -888,9 +899,9 @@ class MT5Adapter(BrokerAdapter):
                     
                     self._last_tick_prices[symbol] = mid_price
                     
-                    # Log every 50 ticks
+                    # Log every 50 ticks (but only if we have ticks)
                     total_ticks = minute_data["buy_volume"] + minute_data["sell_volume"]
-                    if total_ticks % 50 == 0:
+                    if total_ticks > 0 and total_ticks % 50 == 0:
                         self.logger.info(f"MT5 Footprint: {symbol} - {total_ticks} ticks, {len(minute_data['price_levels'])} price levels")
                 
                 time.sleep(0.1)  # Poll every 100ms
@@ -958,4 +969,3 @@ class MT5Adapter(BrokerAdapter):
             "current_minute": current_minute,
             "historical_minutes": historical
         }
-

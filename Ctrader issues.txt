@@ -1,0 +1,44 @@
+Ctrader issues
+
+chunk-MVBB7V3A.js?v=7fc0c86d:521 Warning: validateDOMNesting(...): <button> cannot appear as a descendant of <button>.
+    at button
+    at div
+    at div
+    at button
+    at div
+    at div
+    at Accounts (http://localhost:5173/src/components/Accounts.jsx:21:21)
+    at div
+    at div
+    at div
+    at Header (http://localhost:5173/src/components/Header.jsx:22:19)
+    at div
+    at MainApp (http://localhost:5173/src/App.jsx:76:31)
+    at RenderedRoute (http://localhost:5173/node_modules/.vite/deps/react-router-dom.js?v=7fc0c86d:6296:26)
+    at Routes (http://localhost:5173/node_modules/.vite/deps/react-router-dom.js?v=7fc0c86d:7147:3)
+    at Router (http://localhost:5173/node_modules/.vite/deps/react-router-dom.js?v=7fc0c86d:7088:13)
+    at BrowserRouter (http://localhost:5173/node_modules/.vite/deps/react-router-dom.js?v=7fc0c86d:10224:3)
+    at App 'INFO:     127.0.0.1:64881 - "OPTIONS /api/accounts/9726908/oauth/callback HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64881 - "OPTIONS /api/accounts/9726908/oauth/callback HTTP/1.1" 200 OK
+2025-12-26 21:19:45,854 - manipulai - INFO - Initialized OAuth manager with client_id: 19545_2Yaa...
+2025-12-26 21:19:45,859 - manipulai - INFO - Parsed authorization response: {'code': '1a622b1257da7abc34d6c4b5996ca1ff93a9a2adeb462dd902764c0083251a68464599dce0e0fbf6625405', 'state': '9726908', 'error': None, 'error_description': None}
+2025-12-26 21:19:46,146 - manipulai - INFO - Initialized OAuth manager with client_id: 19545_2Yaa...
+2025-12-26 21:19:46,146 - manipulai - INFO - Parsed authorization response: {'code': '1a622b1257da7abc34d6c4b5996ca1ff93a9a2adeb462dd902764c0083251a68464599dce0e0fbf6625405', 'state': '9726908', 'error': None, 'error_description': None}
+2025-12-26 21:19:46,157 - manipulai - INFO - Successfully exchanged code for tokens for account None on server cTrader-Demo
+2025-12-26 21:19:46,183 - manipulai - INFO - Successfully stored OAuth tokens for account 9726908
+2025-12-26 21:19:46,190 - manipulai - INFO - Inserted new cTrader account 9726908 with OAuth account_id: 9726908, server: cTrader-Demo
+2025-12-26 21:19:46,197 - AccountConnectorManager - INFO - Added connector for account 9726908
+2025-12-26 21:19:46,199 - manipulai - INFO - ✅ OAuth completed for account 9726908. Tokens stored, ready for connection.
+2025-12-26 21:19:46,201 - manipulai - ERROR - Error setting up account after OAuth for 9726908: 400: cTrader account requires OAuth authentication or password
+INFO:     127.0.0.1:64881 - "POST /api/accounts/9726908/oauth/callback HTTP/1.1" 200 OK
+2025-12-26 21:19:46,318 - AccountListener - INFO - 💓 AccountListener IC_MARKETS_DEMO - Balance: $1563.39, Equity: $1563.39 (No strategy running)
+2025-12-26 21:19:46,423 - manipulai - INFO - Successfully exchanged code for tokens for account None on server cTrader-Demo
+2025-12-26 21:19:46,436 - manipulai - INFO - Successfully stored OAuth tokens for account 9726908
+2025-12-26 21:19:46,440 - manipulai - INFO - Updated account 9726908 with OAuth account_id: 9726908, server: cTrader-Demo
+2025-12-26 21:19:46,447 - AccountConnectorManager - WARNING - Connector for account 9726908 already exists, disconnecting old one
+2025-12-26 21:19:46,448 - AccountConnectorManager - INFO - Disconnected and removed connector for account 9726908
+2025-12-26 21:19:46,449 - AccountConnectorManager - INFO - Added connector for account 9726908
+2025-12-26 21:19:46,449 - manipulai - INFO - ✅ OAuth completed for account 9726908. Tokens stored, ready for connection.
+2025-12-26 21:19:46,452 - manipulai - ERROR - Error setting up account after OAuth for 9726908: 400: cTrader account requires OAuth authentication or password
+INFO:     127.0.0.1:52903 - "POST /api/accounts/9726908/oauth/callback HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52903 - "GET /health HTTP/1.1" 200 OK'

@@ -131,29 +131,90 @@ class CTraderOAuthManager:
                     timeout=30
                 ) as response:
                     
-                    if response.status == 200:
-                        token_data = await response.json()
-                        
-                        # Extract account information from token response
-                        # cTrader OAuth response typically includes account info
-                        account_id = token_data.get('account_id') or token_data.get('tradingAccountId') or token_data.get('accountNumber')
-                        server = token_data.get('server') or token_data.get('tradingServer') or 'cTrader-Demo'
-                        
-                        # Add metadata
-                        token_data.update({
-                            'account_id': account_id,
-                            'server': server,
-                            'obtained_at': datetime.now().isoformat(),
-                            'redirect_uri': redirect_uri
-                        })
-                        
-                        self.logger.info(f"Successfully exchanged code for tokens for account {account_id} on server {server}")
-                        return token_data
-                    else:
+                    # Check HTTP status first
+                    if response.status != 200:
                         error_text = await response.text()
-                        error_msg = f"Token exchange failed: {response.status} - {error_text}"
+                        self.logger.error(f"[DEBUG] Token exchange HTTP {response.status} error response: {error_text}")
+                        try:
+                            error_data = await response.json()
+                            error_code = error_data.get('errorCode') or error_data.get('error') or str(response.status)
+                            error_description = error_data.get('description') or error_data.get('error_description') or error_data.get('message') or error_text or 'No description'
+                        except:
+                            error_code = str(response.status)
+                            error_description = error_text or 'No description'
+                        error_msg = f"Token exchange failed with HTTP {response.status}: {error_code} - {error_description}"
                         self.logger.error(error_msg)
                         raise Exception(error_msg)
+                    
+                    # Parse JSON response
+                    try:
+                        response_data = await response.json()
+                    except Exception as json_error:
+                        error_text = await response.text()
+                        error_msg = f"Token exchange returned invalid JSON: {json_error}. Response: {error_text}"
+                        self.logger.error(f"[DEBUG] Token exchange JSON parse error. Response text: {error_text}")
+                        self.logger.error(error_msg)
+                        raise Exception(error_msg)
+                    
+                    response_keys = list(response_data.keys())
+                    self.logger.info(f"[DEBUG] Token exchange response status: {response.status}, keys: {response_keys}")
+                    self.logger.info(f"[DEBUG] Token exchange full response (sanitized): {dict((k, '***' if 'token' in k.lower() else v) for k, v in response_data.items())}")
+                    
+                    # Check if response contains an error (even with HTTP 200, some APIs return errors in body)
+                    if 'errorCode' in response_data or 'error' in response_data:
+                        error_code = response_data.get('errorCode') or response_data.get('error')
+                        error_description = response_data.get('description') or response_data.get('error_description') or response_data.get('message') or response_data.get('error_description') or 'No description'
+                        error_msg = f"Token exchange failed with error: {error_code} - {error_description}"
+                        self.logger.error(f"[DEBUG] Token exchange error response: {response_data}")
+                        self.logger.error(error_msg)
+                        raise Exception(error_msg)
+                    
+                    # Success response - process tokens
+                    token_data = response_data
+                    
+                    # Log the raw response for debugging
+                    self.logger.info(f"[DEBUG] Token exchange response keys: {response_keys}")
+                    self.logger.info(f"[DEBUG] Token exchange response (sanitized): {dict((k, '***' if 'token' in k.lower() else v) for k, v in token_data.items())}")
+                    
+                    # Normalize token keys - handle both snake_case and camelCase
+                    # Some OAuth APIs use camelCase (accessToken) instead of snake_case (access_token)
+                    if 'accessToken' in token_data and 'access_token' not in token_data:
+                        token_data['access_token'] = token_data.pop('accessToken')
+                    if 'refreshToken' in token_data and 'refresh_token' not in token_data:
+                        token_data['refresh_token'] = token_data.pop('refreshToken')
+                    if 'tokenType' in token_data and 'token_type' not in token_data:
+                        token_data['token_type'] = token_data.pop('tokenType')
+                    if 'expiresIn' in token_data and 'expires_in' not in token_data:
+                        token_data['expires_in'] = token_data.pop('expiresIn')
+                    
+                    # Verify we have the required tokens
+                    access_token = token_data.get('access_token')
+                    refresh_token = token_data.get('refresh_token')
+                    
+                    if not access_token:
+                        error_msg = f"No access_token found in OAuth response. Available keys: {response_keys}. Response: {response_data}"
+                        self.logger.error(error_msg)
+                        raise Exception(error_msg)
+                    if not refresh_token:
+                        self.logger.warning(f"No refresh_token found in OAuth response. Available keys: {response_keys}")
+                    
+                    # Extract account information from token response
+                    # cTrader OAuth response typically includes account info
+                    account_id = token_data.get('account_id') or token_data.get('tradingAccountId') or token_data.get('accountNumber')
+                    server = token_data.get('server') or token_data.get('tradingServer') or 'cTrader-Demo'
+                    
+                    # Add metadata
+                    token_data.update({
+                        'account_id': account_id,
+                        'server': server,
+                        'obtained_at': datetime.now().isoformat(),
+                        'redirect_uri': redirect_uri
+                    })
+                    
+                    self.logger.info(f"Successfully exchanged code for tokens for account {account_id} on server {server}")
+                    self.logger.info(f"[DEBUG] Normalized token_data keys: {list(token_data.keys())}")
+                    self.logger.info(f"[DEBUG] Has access_token: {bool(token_data.get('access_token'))}, Has refresh_token: {bool(token_data.get('refresh_token'))}")
+                    return token_data
                         
         except Exception as e:
             error_msg = f"OAuth token exchange error: {e}"
@@ -256,37 +317,57 @@ class CTraderOAuthManager:
             # Calculate token expiration
             expires_in = token_data.get('expires_in', 3600)
             expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-            
-            # Update account with OAuth data
+
+            # Upsert account with OAuth data
             sql = """
-            UPDATE trade_control.accounts 
-            SET 
-                ctrader_access_token = %s,
-                ctrader_refresh_token = %s,
-                ctrader_token_expires_at = %s,
-                ctrader_oauth_code = %s,
-                ctrader_oauth_redirect_uri = %s,
-                ctrader_account_id = COALESCE(%s, ctrader_account_id),
-                ctrader_server = COALESCE(%s, ctrader_server),
+            INSERT INTO trade_control.accounts (
+                id, name, broker_type, ctrader_account_id, ctrader_server,
+                ctrader_access_token, ctrader_refresh_token, ctrader_token_expires_at,
+                ctrader_oauth_code, ctrader_oauth_redirect_uri, trading_enabled, manual_pause, updated_at
+            ) VALUES (
+                %s, %s, 'ctrader', %s, %s,
+                %s, %s, %s,
+                %s, %s, false, false, now()
+            )
+            ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                broker_type = EXCLUDED.broker_type,
+                ctrader_account_id = COALESCE(EXCLUDED.ctrader_account_id, trade_control.accounts.ctrader_account_id),
+                ctrader_server = COALESCE(EXCLUDED.ctrader_server, trade_control.accounts.ctrader_server),
+                ctrader_access_token = EXCLUDED.ctrader_access_token,
+                ctrader_refresh_token = EXCLUDED.ctrader_refresh_token,
+                ctrader_token_expires_at = EXCLUDED.ctrader_token_expires_at,
+                ctrader_oauth_code = EXCLUDED.ctrader_oauth_code,
+                ctrader_oauth_redirect_uri = EXCLUDED.ctrader_oauth_redirect_uri,
                 updated_at = now()
-            WHERE id = %s
             """
-            
+
             params = (
+                account_id,
+                f"cTrader {token_data.get('account_id', account_id)}",
+                token_data.get('account_id', account_id),
+                token_data.get('server', 'cTrader-Demo'),
                 token_data.get('access_token'),
                 token_data.get('refresh_token'),
                 expires_at,
                 token_data.get('oauth_code'),
                 token_data.get('redirect_uri'),
-                token_data.get('account_id'),  # Store OAuth account_id if available
-                token_data.get('server'),      # Store server if available
-                account_id
             )
-            
+
+            self.logger.info(f"[DEBUG] Upsert SQL: {sql}")
+            self.logger.info(f"[DEBUG] Upsert params: {params}")
             cur.execute(sql, params)
             conn.commit()
-            
-            self.logger.info(f"Successfully stored OAuth tokens for account {account_id}")
+
+            # Immediately select the row to verify tokens
+            cur.execute("""
+                SELECT ctrader_access_token, ctrader_refresh_token, ctrader_token_expires_at
+                FROM trade_control.accounts WHERE id = %s
+            """, (account_id,))
+            row = cur.fetchone()
+            self.logger.info(f"[DEBUG] Post-upsert SELECT for {account_id}: {row}")
+
+            self.logger.info(f"Successfully upserted OAuth tokens for account {account_id}")
             return True
     
     async def get_tokens_from_database(
@@ -517,8 +598,15 @@ class CTraderOAuthManager:
             if not authorization_code or not account_id:
                 return False, "Missing authorization code or account ID in callback", None
             
-            # Exchange code for tokens
-            token_data = await self.exchange_code_for_tokens(authorization_code, account_id)
+            # Extract redirect_uri from callback URL (base URL without query params)
+            # This MUST match the redirect_uri used in the authorization URL
+            parsed_callback_url = urlparse(callback_url)
+            redirect_uri = f"{parsed_callback_url.scheme}://{parsed_callback_url.netloc}{parsed_callback_url.path}"
+            
+            self.logger.info(f"[DEBUG] Extracted redirect_uri from callback URL: {redirect_uri}")
+            
+            # Exchange code for tokens with the matching redirect_uri
+            token_data = await self.exchange_code_for_tokens(authorization_code, account_id, redirect_uri)
             
             # Store tokens in database
             token_data['oauth_code'] = authorization_code

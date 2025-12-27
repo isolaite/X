@@ -221,12 +221,16 @@ function Quotes({ onAddChart }) {
           </div>
         )}
         <div className="quotes-search">
+          <label htmlFor="quotes-search-input" className="quotes-search-label">Search trading pairs:</label>
           <input
+            id="quotes-search-input"
+            name="quotesSearch"
             type="text"
             placeholder="Search trading pairs..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="quotes-search-input"
+            autoComplete="on"
           />
         </div>
       </div>

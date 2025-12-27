@@ -75,47 +75,59 @@ async def websocket_order_flow(websocket: WebSocket, account_id: str):
             return
         
         logger.info(f"Starting order flow stream for {symbol} on account {account_id}")
+        
+        # Subscribe to tick collection for this symbol
+        if hasattr(broker, 'subscribe_to_ticks'):
+            broker.subscribe_to_ticks(symbol)
+            logger.debug(f"Subscribed to ticks for {symbol}")
 
-        while True:
-            try:
-                # Get DOM and footprint data from broker
-                dom_data = None
-                footprint_data = None
-                
-                if hasattr(broker, 'get_dom_data'):
-                    try:
-                        dom_data = broker.get_dom_data(symbol)
-                    except Exception as e:
-                        logger.error(f"Error getting DOM data: {e}")
-                
-                if hasattr(broker, 'get_footprint_data'):
-                    try:
-                        footprint_data = broker.get_footprint_data(symbol)
-                    except Exception as e:
-                        logger.error(f"Error getting footprint data: {e}")
+        try:
+            while True:
+                try:
+                    # Get DOM and footprint data from broker
+                    dom_data = None
+                    footprint_data = None
+                    
+                    if hasattr(broker, 'get_dom_data'):
+                        try:
+                            dom_data = broker.get_dom_data(symbol)
+                        except Exception as e:
+                            logger.error(f"Error getting DOM data: {e}")
+                    
+                    if hasattr(broker, 'get_footprint_data'):
+                        try:
+                            footprint_data = broker.get_footprint_data(symbol)
+                        except Exception as e:
+                            logger.error(f"Error getting footprint data: {e}")
 
-                # Send data even if empty (frontend will show "waiting for data")
-                await websocket.send_json({
-                    "symbol": symbol,
-                    "timestamp": int(time.time() * 1000),
-                    "dom": dom_data or {"bids": [], "asks": []},
-                    "footprint": footprint_data or {"current_minute": {"buy_volume": 0, "sell_volume": 0, "price_levels": {}}, "historical_minutes": []}
-                })
-                await asyncio.sleep(2.0) # Update every 2 seconds (reduced from 500ms for performance)
+                    # Send data even if empty (frontend will show "waiting for data")
+                    await websocket.send_json({
+                        "symbol": symbol,
+                        "timestamp": int(time.time() * 1000),
+                        "dom": dom_data or {"bids": [], "asks": []},
+                        "footprint": footprint_data or {"current_minute": {"buy_volume": 0, "sell_volume": 0, "price_levels": {}}, "historical_minutes": []}
+                    })
+                    await asyncio.sleep(2.0) # Update every 2 seconds (reduced from 500ms for performance)
 
-            except asyncio.CancelledError:
-                break
-            except WebSocketDisconnect:
-                logger.info(f"WebSocket order flow client disconnected for {account_id}")
-                break
-            except Exception as e:
-                error_str = str(e).lower()
-                if 'connection closed' in error_str or '1005' in error_str or '1006' in error_str:
-                    logger.info(f"WebSocket order flow connection closed for {account_id}")
+                except asyncio.CancelledError:
                     break
-                logger.error(f"WebSocket order flow streaming error: {e}")
-                await websocket.send_json({"error": f"Error: {str(e)}"})
-                await asyncio.sleep(2)
+                except WebSocketDisconnect:
+                    logger.info(f"WebSocket order flow client disconnected for {account_id}")
+                    break
+                except Exception as e:
+                    error_str = str(e).lower()
+                    if 'connection closed' in error_str or '1005' in error_str or '1006' in error_str:
+                        logger.info(f"WebSocket order flow connection closed for {account_id}")
+                        break
+                    logger.error(f"WebSocket order flow streaming error: {e}")
+                    await websocket.send_json({"error": f"Error: {str(e)}"})
+                    await asyncio.sleep(2)
+        finally:
+            # Unsubscribe from tick collection when client disconnects
+            if hasattr(broker, 'unsubscribe_from_ticks'):
+                broker.unsubscribe_from_ticks(symbol)
+                logger.debug(f"Unsubscribed from ticks for {symbol}")
+                
     except asyncio.CancelledError:
         logger.info(f"WebSocket order flow connection cancelled for {account_id}")
     except WebSocketDisconnect:
@@ -131,9 +143,3 @@ async def websocket_order_flow(websocket: WebSocket, account_id: str):
             await websocket.close()
         except:
             pass
-
-
-
-
-
-

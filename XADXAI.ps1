@@ -7,13 +7,11 @@ $ErrorActionPreference = "Continue"
 # Get script directory - handle both double-click and command-line execution
 if ($MyInvocation.MyCommand.Path) {
     $scriptPath = Split-Path -Parent $MyInvocation.MyCommand.Path
-} else {
-    # Fallback if path is not available
+} elseif ($PSCommandPath) {
     $scriptPath = Split-Path -Parent $PSCommandPath
-    if (-not $scriptPath) {
-        # Use the Desktop XADXAI location as fallback
-        $scriptPath = "$env:USERPROFILE\OneDrive\Desktop\XADXAI"
-    }
+} else {
+    # Default to C:\XADXAI-1 if all else fails
+    $scriptPath = "C:\XADXAI-1"
 }
 
 # Determine backend path: if script is in a 'scripts' subdirectory, backend is parent
@@ -403,28 +401,30 @@ Write-Host "Logging backend output to: $backendLog" -ForegroundColor Gray
 
 # Start backend and capture process object for monitoring
 $backendProc = Start-Process powershell -ArgumentList "-NoExit", "-Command", "$backendCommand | Tee-Object -FilePath '$backendLog'" -WorkingDirectory $uvicornWorkingDir -PassThru
-Start-Sleep -Seconds 5
+Start-Sleep -Seconds 3  # Give backend a moment to start writing to log
 
 # Check if backend started successfully by scanning log for Uvicorn startup or errors
+# Note: We continue to start frontend even if backend has issues, as they can run independently
 if (Test-Path $backendLog) {
-    $logContent = Get-Content $backendLog -Raw
-    if ($logContent -match "Uvicorn running on" -and $logContent -notmatch "ERROR" -and $logContent -notmatch "Traceback") {
-        Write-Host "Backend started successfully on port $backendPort." -ForegroundColor Green
-    } elseif ($logContent -match "Address already in use") {
-        Write-Host "ERROR: Backend failed to start - port $backendPort is already in use." -ForegroundColor Red
-        Write-Host "Check for other processes using this port or restart your computer." -ForegroundColor Yellow
-        Stop-Process -Id $backendProc.Id -Force -ErrorAction SilentlyContinue
-        exit 1
-    } elseif ($logContent -match "ModuleNotFoundError" -or $logContent -match "ImportError" -or $logContent -match "Traceback") {
-        Write-Host "ERROR: Backend failed to start due to import or Python error." -ForegroundColor Red
-        Write-Host "See $backendLog for details." -ForegroundColor Yellow
-        Stop-Process -Id $backendProc.Id -Force -ErrorAction SilentlyContinue
-        exit 1
+    Start-Sleep -Seconds 2  # Additional wait for log to populate
+    $logContent = Get-Content $backendLog -Raw -ErrorAction SilentlyContinue
+    if ($logContent) {
+        if ($logContent -match "Uvicorn running on") {
+            Write-Host "Backend started successfully on port $backendPort." -ForegroundColor Green
+        } elseif ($logContent -match "Address already in use") {
+            Write-Host "WARNING: Backend port $backendPort is already in use." -ForegroundColor Yellow
+            Write-Host "Backend process may already be running. Continuing to start frontend..." -ForegroundColor Gray
+        } elseif ($logContent -match "ModuleNotFoundError|ImportError") {
+            Write-Host "WARNING: Backend may have import errors. Check $backendLog for details." -ForegroundColor Yellow
+            Write-Host "Continuing to start frontend (backend and frontend can run independently)..." -ForegroundColor Gray
+        } else {
+            Write-Host "Backend is starting (check $backendLog for status)..." -ForegroundColor Gray
+        }
     } else {
-        Write-Host "WARNING: Backend may not have started correctly. Check $backendLog for details." -ForegroundColor Yellow
+        Write-Host "Backend log is empty, backend may still be starting..." -ForegroundColor Gray
     }
 } else {
-    Write-Host "ERROR: Backend log file not found. Backend may not have started." -ForegroundColor Red
+    Write-Host "Backend log file not found yet, backend may still be starting..." -ForegroundColor Gray
 }
 
 # 4. Start Frontend
@@ -452,10 +452,15 @@ if ($frontendPath) {
     try {
         $port5173 = Get-NetTCPConnection -LocalPort 5173 -ErrorAction SilentlyContinue
         if ($port5173) {
-            Write-Host "Port 5173 is in use. Stopping existing process..." -ForegroundColor Yellow
-            Stop-Process -Id $port5173.OwningProcess -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
-            Write-Host "Port 5173 freed" -ForegroundColor Green
+            $processIds = $port5173 | Select-Object -ExpandProperty OwningProcess -Unique
+            if ($processIds) {
+                Write-Host "Port 5173 is in use. Stopping existing process(es): $($processIds -join ', ')" -ForegroundColor Yellow
+                foreach ($pid in $processIds) {
+                    Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
+                }
+                Start-Sleep -Seconds 3
+                Write-Host "Port 5173 freed" -ForegroundColor Green
+            }
         }
     } catch {
         # Port not in use, continue
@@ -463,8 +468,43 @@ if ($frontendPath) {
 
     Write-Host "Frontend will be available at: http://localhost:5173" -ForegroundColor Cyan
     Write-Host "Opening frontend in new window..." -ForegroundColor Gray
-    $frontendCommand = "cd '$frontendPath'; Write-Host 'Starting Frontend...' -ForegroundColor Green; npm run dev"
-    Start-Process powershell -ArgumentList "-NoExit", "-Command", $frontendCommand
+    
+    # Verify npm is available
+    try {
+        $npmVersion = & npm --version 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "npm is available (version: $npmVersion)" -ForegroundColor Green
+        } else {
+            Write-Host "WARNING: npm command failed. Frontend may not start properly." -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host "WARNING: Could not verify npm. Frontend may not start properly." -ForegroundColor Yellow
+    }
+    
+    # Build frontend command with better error handling
+    $frontendCommand = @"
+`$ErrorActionPreference = 'Continue'
+cd '$frontendPath'
+Write-Host 'Starting Frontend...' -ForegroundColor Green
+Write-Host 'Working directory: ' -NoNewline; Write-Host (Get-Location).Path -ForegroundColor Gray
+if (Test-Path 'package.json') {
+    Write-Host 'package.json found' -ForegroundColor Green
+    Write-Host 'Running: npm run dev' -ForegroundColor Gray
+    npm run dev
+} else {
+    Write-Host 'ERROR: package.json not found in frontend directory!' -ForegroundColor Red
+    Write-Host 'Press any key to exit...'
+    `$null = `$Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+}
+"@
+    
+    try {
+        Start-Process powershell -ArgumentList "-NoExit", "-Command", $frontendCommand -ErrorAction Stop
+        Write-Host "Frontend startup command executed" -ForegroundColor Green
+    } catch {
+        Write-Host "ERROR: Failed to start frontend: $_" -ForegroundColor Red
+        Write-Host "You can start it manually by running: cd '$frontendPath'; npm run dev" -ForegroundColor Yellow
+    }
 } else {
     Write-Host "Frontend not found at: $frontendPath" -ForegroundColor Yellow
     Write-Host "Expected location: $(Join-Path $backendPath 'frontend')" -ForegroundColor Gray
