@@ -12,6 +12,8 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
   const [isSmallScreen, setIsSmallScreen] = useState(window.innerWidth <= 1400)
   const [isFullscreenChart, setIsFullscreenChart] = useState(false)
   const [deletingAccount, setDeletingAccount] = useState(null)
+  const [aiMessage, setAiMessage] = useState('')
+  const [isTyping, setIsTyping] = useState(false)
   const dropdownRef = useRef(null)
   const dropdownRefAbsolute = useRef(null)
 
@@ -98,6 +100,126 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
   
   // Note: Header position is now consistent - it doesn't move based on fullscreen state
   // The fullscreen-chart class is only used for z-index adjustments, not position changes
+
+  // AI typing animation effect
+  useEffect(() => {
+    if (!currentAccount) {
+      setAiMessage('')
+      setIsTyping(false)
+      return
+    }
+
+    let typingIntervalId = null
+    let cycleTimeoutId = null
+    let initialTimeoutId = null
+    let isMounted = true
+    let isTypingMessage = false // Flag to prevent multiple messages typing at once
+
+    const mockAiMessages = [
+      "Hello! Welcome to XADXAI. I'm here to help you with your trading.",
+      "Market conditions look stable. No immediate risks detected.",
+      "Your account balance is healthy. Ready to trade when you are!",
+      "XAUUSD is showing bullish momentum. Consider monitoring closely.",
+      "All systems operational. Your trading bot is ready.",
+      "Remember to set stop losses for risk management.",
+    ]
+
+    const typeMessage = (message, callback) => {
+      if (!isMounted || isTypingMessage) return // Prevent if already typing
+
+      isTypingMessage = true
+
+      // Clear any existing interval first
+      if (typingIntervalId) {
+        clearInterval(typingIntervalId)
+        typingIntervalId = null
+      }
+
+      setIsTyping(true)
+      setAiMessage('')
+      let currentIndex = 0
+
+      typingIntervalId = setInterval(() => {
+        if (!isMounted) {
+          if (typingIntervalId) {
+            clearInterval(typingIntervalId)
+            typingIntervalId = null
+          }
+          isTypingMessage = false
+          return
+        }
+
+        if (currentIndex < message.length) {
+          setAiMessage(message.substring(0, currentIndex + 1))
+          currentIndex++
+        } else {
+          if (typingIntervalId) {
+            clearInterval(typingIntervalId)
+            typingIntervalId = null
+          }
+          isTypingMessage = false
+          if (isMounted) {
+            setIsTyping(false)
+            if (callback) callback()
+          }
+        }
+      }, 80) // Typing speed - 80ms per character
+    }
+
+    // Show first message after a short delay
+    initialTimeoutId = setTimeout(() => {
+      if (!isMounted) return
+      typeMessage(mockAiMessages[0], () => {
+        if (!isMounted) return
+
+        // After first message completes, cycle through messages
+        let messageIndex = 1
+        const cycleMessages = () => {
+          if (!isMounted) return
+
+          // Clear any existing cycle timeout
+          if (cycleTimeoutId) {
+            clearTimeout(cycleTimeoutId)
+            cycleTimeoutId = null
+          }
+
+          cycleTimeoutId = setTimeout(() => {
+            if (!isMounted) return
+
+            if (messageIndex < mockAiMessages.length) {
+              typeMessage(mockAiMessages[messageIndex], () => {
+                if (!isMounted) return
+                messageIndex = (messageIndex + 1) % mockAiMessages.length
+                cycleMessages()
+              })
+            } else {
+              messageIndex = 0
+              cycleMessages()
+            }
+          }, 5000) // Wait 5 seconds before showing next message
+        }
+        cycleMessages()
+      })
+    }, 1000) // Initial 1 second delay
+
+    return () => {
+      isMounted = false
+      isTypingMessage = false
+      if (typingIntervalId) {
+        clearInterval(typingIntervalId)
+        typingIntervalId = null
+      }
+      if (cycleTimeoutId) {
+        clearTimeout(cycleTimeoutId)
+        cycleTimeoutId = null
+      }
+      if (initialTimeoutId) {
+        clearTimeout(initialTimeoutId)
+        initialTimeoutId = null
+      }
+    }
+  }, [currentAccount])
+
   const handleStart = async () => {
     if (!currentAccount) return
     try {
@@ -128,17 +250,32 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
     }
   }
 
-  const handleLogoClick = async () => {
+  const [showStartConfirmation, setShowStartConfirmation] = useState(false)
+
+  const handleLogoClick = () => {
     if (!currentAccount) return
     if (isTrading && !isPaused) {
+      // If already trading, do nothing (or maybe show pause button)
       return
     }
+    // Show confirmation dialog when bot is not running
+    setShowStartConfirmation(true)
+  }
+
+  const handleStartConfirmation = async () => {
+    if (!currentAccount) return
     try {
       await api.start(currentAccount.id)
       if (onRefresh) onRefresh()
     } catch (error) {
       console.error('Failed to start bot:', error)
+    } finally {
+      setShowStartConfirmation(false)
     }
+  }
+
+  const handleCancelConfirmation = () => {
+    setShowStartConfirmation(false)
   }
 
   const handleDeleteAccount = async (accountId, e) => {
@@ -418,11 +555,11 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
       <header className={`topbar ${isSmallScreen ? 'small-screen' : ''}`}>
         <div className="topbar-left">
           {!isSmallScreen && (
-            <div 
+            <div
               className="logo-control-wrapper"
               style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
             >
-              <div 
+              <div
                 className="logo-clickable"
                 onClick={handleLogoClick}
                 style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
@@ -438,6 +575,15 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
                 >
                   ⏸
                 </button>
+              )}
+              {/* AI Message positioned to the right of the logo */}
+              {currentAccount && (
+                <div className="ai-message-header">
+                  <div className="ai-message">
+                    {aiMessage}
+                    {isTyping && <span className="ai-cursor">|</span>}
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -703,6 +849,73 @@ function Header({ currentAccount, accounts, onAccountChange, activeTab, onTabCha
               }}
               loading={isRefreshing}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Start Bot Confirmation Modal */}
+      {showStartConfirmation && (
+        <div
+          className="start-confirmation-modal-overlay"
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: 'rgba(0, 0, 0, 0.5)',
+            zIndex: 10005,
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: '20px'
+          }}
+          onClick={handleCancelConfirmation}
+        >
+          <div
+            className="start-confirmation-modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: 'white',
+              borderRadius: '8px',
+              padding: '24px',
+              maxWidth: '400px',
+              width: '100%',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)'
+            }}
+          >
+            <div style={{ marginBottom: '16px' }}>
+              <h3 style={{ margin: '0 0 8px 0', fontSize: '18px', fontWeight: '600', color: 'var(--text-color)' }}>
+                Start Trading Bot?
+              </h3>
+              <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '14px' }}>
+                Are you sure you want to start the trading bot? This will begin automated trading on your account.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button
+                className="pill ghost"
+                onClick={handleCancelConfirmation}
+                style={{
+                  padding: '8px 16px',
+                  fontSize: '14px',
+                  fontWeight: '500'
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                className="pill btn btn-primary"
+                onClick={handleStartConfirmation}
+                style={{
+                  padding: '8px 16px',
+                  fontSize: '14px',
+                  fontWeight: '500'
+                }}
+              >
+                Yes, Start Bot
+              </button>
+            </div>
           </div>
         </div>
       )}

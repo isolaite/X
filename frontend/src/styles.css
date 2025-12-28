@@ -890,10 +890,22 @@ body {
   background: var(--card-bg);
   border: 1px solid var(--border-color);
   border-radius: 6px;
-  margin-bottom: 12px;
+  margin-bottom: 8px; /* Reduced margin to move content up */
   color: var(--text-color);
   position: relative;
   z-index: 10009; /* Above backdrop to ensure it's never blurred */
+}
+
+/* Trade Page Layout */
+.home-view.trade-page {
+  padding: 0; /* Remove default padding to move content up */
+  margin: 0; /* Remove default margin */
+}
+
+.workspace {
+  display: flex;
+  gap: 8px; /* Reduced gap to save space */
+  margin-top: 8px; /* Reduced margin to move content up */
 }
 
 /* Hide stats bar when mini chart pop-up is open (stats bar is shown in mini chart container) */
@@ -961,36 +973,89 @@ body:has(.messages-popup-backdrop) .stats-bar {
   justify-content: center;
   padding: 12px 20px;
   min-height: 40px;
-  margin-top: 0; /* Will be set dynamically based on ticker state */
-  margin-bottom: 0;
+  margin-top: 0;
+  margin-bottom: 16px; /* Space below header */
   position: relative;
   z-index: 1;
   transition: margin-top 0.3s ease; /* Smooth transition when ticker toggles */
 }
 
-/* When ticker is enabled, add space below it */
-.ai-message-top-container.with-ticker {
-  margin-top: 32px; /* Position below ticker (32px height) */
+/* AI Message in Header */
+.ai-message-header {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-left: 20px;
+  padding: 6px 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  max-width: 60%;
 }
 
-/* When ticker is disabled, no margin - page should push up */
+.ai-message {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ai-cursor {
+  color: #3b82f6;
+  margin-left: 4px;
+  animation: blink 1s infinite;
+}
+
+@keyframes blink {
+  0%, 50% { opacity: 1; }
+  51%, 100% { opacity: 0; }
+}
+
+/* Start Confirmation Modal */
+.start-confirmation-modal {
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-color);
+}
+
+.start-confirmation-modal h3 {
+  color: var(--text-color);
+}
+
+.start-confirmation-modal p {
+  color: var(--text-secondary);
+}
+
+/* When ticker is enabled, position below both ticker and header */
+.ai-message-top-container.with-ticker {
+  margin-top: 32px; /* Position below ticker (32px height) */
+  margin-bottom: 16px;
+}
+
+/* When ticker is disabled, position just below header */
 .ai-message-top-container.without-ticker {
   margin-top: 0;
+  margin-bottom: 16px;
 }
 
 /* Ensure header-wrapper and app push up when ticker is not present */
 /* PriceTicker returns null when disabled, so no container exists - page should be at top */
 .header-wrapper {
   margin-top: 0; /* No top margin - let content flow naturally */
+  margin-bottom: 0; /* The AI message will provide spacing */
 }
 
 /* Adjust AI message position on small screens */
 @media (max-width: 1400px) {
   .ai-message-top-container.with-ticker {
-    margin-top: 60px; /* Space for absolute positioned top bar + ticker */
+    margin-top: 32px; /* Space for ticker */
+    margin-bottom: 16px; /* Space below header */
   }
   .ai-message-top-container.without-ticker {
-    margin-top: 28px; /* Space for absolute positioned top bar only (reduced from 60px) */
+    margin-top: 0;
+    margin-bottom: 16px; /* Space below header */
   }
 }
 
@@ -1319,47 +1384,58 @@ body:has(.messages-popup-backdrop) .chart-overlay-controls {
 }
 
 .chart-symbol-overlay {
-  font-weight: 700;
-  font-size: 13px;
+  font-weight: 600; /* Slightly less bold */
+  font-size: 12px; /* Smaller font */
   color: #ffffff;
   pointer-events: none;
   z-index: 10003;
   position: relative;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.4); /* More subtle shadow */
+  opacity: 0.9; /* Slightly more transparent */
+  padding: 2px 6px; /* Add some padding */
+  background: rgba(0, 0, 0, 0.3); /* Semi-transparent background */
+  border-radius: 4px; /* Rounded corners */
+}
+
+/* Dark mode styles for chart symbol overlay */
+[data-theme="dark"] .chart-symbol-overlay {
+  background: rgba(0, 0, 0, 0.4); /* Slightly more opaque in dark mode */
 }
 
 .chart-overlay-buttons {
   display: flex;
-  gap: 6px;
+  gap: 4px; /* Smaller gap between buttons */
   pointer-events: auto;
   z-index: 10003;
   position: relative;
 }
 
 .chart-btn-overlay {
-  background: var(--card-bg);
-  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.7); /* More transparent background */
+  border: 1px solid rgba(209, 213, 219, 0.5); /* More transparent border */
   color: var(--text-secondary);
-  width: 36px;
-  height: 36px;
-  border-radius: 6px;
+  width: 28px; /* Smaller size */
+  height: 28px;
+  border-radius: 4px; /* Smaller border radius */
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   transition: all 0.15s ease;
-  font-size: 16px;
-  backdrop-filter: blur(4px);
+  font-size: 14px; /* Smaller font */
+  backdrop-filter: blur(2px); /* Less blur for more transparency */
   z-index: 10003;
   position: relative;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); /* Smaller shadow */
+  opacity: 0.8; /* More transparent */
 }
 
 .chart-btn-overlay:hover {
-  background: var(--hover-bg);
-  border-color: var(--border-hover);
+  background: rgba(229, 231, 235, 0.8); /* More transparent hover background */
+  border-color: rgba(156, 163, 175, 0.7); /* More transparent border on hover */
   transform: translateY(-1px);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.15);
+  opacity: 1; /* Full opacity on hover */
 }
 
 .chart-btn-overlay.chart-btn-indicators {
@@ -1391,9 +1467,23 @@ body:has(.messages-popup-backdrop) .chart-overlay-controls {
 
 .chart-btn-overlay i {
   color: var(--text-color) !important; /* Ensure icons are always visible */
-  font-size: 16px;
+  font-size: 14px; /* Smaller font size to match smaller buttons */
   line-height: 1;
   display: block;
+}
+
+/* Dark mode styles for chart buttons */
+[data-theme="dark"] .chart-btn-overlay {
+  background: rgba(42, 42, 42, 0.7); /* More transparent background for dark mode */
+  border: 1px solid rgba(74, 74, 74, 0.5); /* More transparent border for dark mode */
+  color: var(--text-secondary);
+  opacity: 0.8; /* More transparent */
+}
+
+[data-theme="dark"] .chart-btn-overlay:hover {
+  background: rgba(58, 58, 58, 0.8); /* More transparent hover background for dark mode */
+  border-color: rgba(90, 90, 90, 0.7); /* More transparent border on hover for dark mode */
+  opacity: 1; /* Full opacity on hover */
 }
 
 .chart-resize-handle {

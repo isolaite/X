@@ -99,7 +99,15 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                   [existingChart.id]: data.indicators
                 }))
               }
-              
+
+              // Set the chart view mode if provided in the trade page data
+              if (data.viewMode) {
+                setChartViewModes(prev => ({
+                  ...prev,
+                  [existingChart.id]: data.viewMode
+                }))
+              }
+
               // Clear the trade page chart data
               localStorage.removeItem('tradePageChartData')
               // Allow saves after a longer delay to ensure fullscreen state is fully rendered and saved
@@ -129,7 +137,15 @@ function ChartsView({ accountId, onAddChart, onNavigateToTrade, onNavigateToQuot
                   [newId]: data.indicators
                 }))
               }
-              
+
+              // Set the chart view mode if provided in the trade page data
+              if (data.viewMode) {
+                setChartViewModes(prev => ({
+                  ...prev,
+                  [newId]: data.viewMode
+                }))
+              }
+
               // Clear the trade page chart data
               localStorage.removeItem('tradePageChartData')
               

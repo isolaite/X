@@ -1237,6 +1237,12 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
 
   // Load closed trades and messages when accountId changes or account connection status changes
   useEffect(() => {
+    // Clear all data when account changes to ensure clean state for new account
+    setBotMessages([])
+    setUserMessages([])
+    setUserMessagesData([])
+    setClosedTrades([])
+
     if (accountId) {
       // Only load closed trades if account is actively connected
       if (isAccountConnected) {
@@ -1245,16 +1251,16 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
         // Clear closed trades when account is not connected
         setClosedTrades([])
       }
-      
+
       loadBotMessages()
       loadUserMessages()
-      
+
       // Poll for new messages and closed trades (more frequently for closed trades to catch all updates)
       const messageInterval = setInterval(() => {
         loadBotMessages()
         loadUserMessages()
       }, 5000) // Messages every 5 seconds
-      
+
       const closedTradesInterval = setInterval(() => {
         // Poll closed trades less frequently (every 10 seconds) to reduce backend load
         // The frontend will still catch immediate closures via the tradeClosed event
@@ -1262,7 +1268,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
           loadClosedTrades(false) // Don't force refresh on every poll to reduce load
         }
       }, 10000) // Closed trades every 10 seconds (reduced from 2 seconds to prevent loops)
-      
+
       return () => {
         clearInterval(messageInterval)
         clearInterval(closedTradesInterval)
@@ -2340,7 +2346,7 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
         </div>
         {/* Trade Buttons - Spaced from volume */}
         <div className="messages-tabs-trade-buttons">
-          <button 
+          <button
             className={`footer-trade-btn footer-sell-btn ${scheduledActions.has('sell') ? 'has-scheduled' : ''}`}
             onClick={async (e) => {
               e.stopPropagation()
@@ -2353,12 +2359,28 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                 }
               }, { price: tradePrices.sellPrice })
             }}
+            onContextMenu={async (e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              // Close previous buy trades and open new sell trade
+              await handleAction('close_buys', async () => {
+                await api.closeBuys(accountId)
+              }, {})
+              await handleAction('sell', async () => {
+                // Get volume from footer volume selector, fallback to default 0.01
+                const volume = parseFloat(footerVolume) || 0.01
+                console.log('[DEBUG] Footer SELL (right-click) button clicked with volume:', volume, 'footerVolume:', footerVolume)
+                if (window.handleTradePageSell) {
+                  await window.handleTradePageSell(volume)
+                }
+              }, { price: tradePrices.sellPrice })
+            }}
           >
             <span style={{fontSize: '0.7rem', opacity: 0.8}}>SELL</span>
             <span>{tradePrices.sellPrice}</span>
             {scheduledActions.has('sell') && <span className="scheduled-action-indicator"></span>}
           </button>
-          <button 
+          <button
             className={`footer-trade-btn footer-buy-btn ${scheduledActions.has('buy') ? 'has-scheduled' : ''}`}
             onClick={async (e) => {
               e.stopPropagation()
@@ -2366,6 +2388,22 @@ function Messages({ accountId, trades = [], accountInfo = null, symbol = 'XAUUSD
                 // Get volume from footer volume selector, fallback to default 0.01
                 const volume = parseFloat(footerVolume) || 0.01
                 console.log('[DEBUG] Footer BUY button clicked with volume:', volume, 'footerVolume:', footerVolume)
+                if (window.handleTradePageBuy) {
+                  await window.handleTradePageBuy(volume)
+                }
+              }, { price: tradePrices.buyPrice })
+            }}
+            onContextMenu={async (e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              // Close previous sell trades and open new buy trade
+              await handleAction('close_sells', async () => {
+                await api.closeSells(accountId)
+              }, {})
+              await handleAction('buy', async () => {
+                // Get volume from footer volume selector, fallback to default 0.01
+                const volume = parseFloat(footerVolume) || 0.01
+                console.log('[DEBUG] Footer BUY (right-click) button clicked with volume:', volume, 'footerVolume:', footerVolume)
                 if (window.handleTradePageBuy) {
                   await window.handleTradePageBuy(volume)
                 }

@@ -1271,15 +1271,16 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
     if (!isFullscreen) {
       // Going fullscreen - store current symbol and navigate to Charts page
       setFullscreenSymbol(tradePageSymbol)
-      
-      // Store trade page chart data for Charts page
+
+      // Store trade page chart data for Charts page, including the view mode
       const tradePageChartData = {
         symbol: tradePageSymbol,
         indicators: tradePageIndicators,
-        fromTradePage: true
+        fromTradePage: true,
+        viewMode: tradePageViewMode // Store the current view mode (orderflow or chart)
       }
       localStorage.setItem('tradePageChartData', JSON.stringify(tradePageChartData))
-      
+
       // Navigate to Charts page
       if (onNavigateToCharts) {
         onNavigateToCharts('Charts')
@@ -1343,7 +1344,7 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
   )
 
   return (
-    <div className="home-view trade-page">
+    <div className="home-view trade-page" style={{ padding: '8px 0' }}>
       {/* Stats Bar - Show in both normal and fullscreen mode */}
       <div className={`stats-bar ${isFullscreen ? 'stats-bar-fullscreen' : ''}`}>
         <div className="stat-card">
@@ -1525,7 +1526,7 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
 
       {/* Main Workspace */}
       <div className="workspace">
-        <div 
+        <div
           className={`chart-area ${isFullscreen ? 'fullscreen' : ''}`}
           ref={chartAreaRef}
           onContextMenu={handleChartContextMenu}
@@ -1541,7 +1542,8 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
             flexDirection: 'column'
           }}
         >
-          <div style={{ flex: 1, position: 'relative', minHeight: 0, maxHeight: 'calc(100% - 60px)' }}>
+
+          <div style={{ flex: 1, position: 'relative', minHeight: 0, maxHeight: '100%', overflow: 'hidden' }}>
             {tradePageViewMode === 'orderflow' ? (
               <OrderFlowChart
                 accountId={accountId}
@@ -1562,7 +1564,7 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
                 }}
               />
             )}
-            
+
             {/* Chart Overlay Controls */}
             <div className="chart-overlay-controls">
               <span className="chart-symbol-overlay">{tradePageSymbol}</span>
@@ -1590,26 +1592,6 @@ function Home({ accountId, accountInfo, currentPrice, trades = [], symbol: propS
               </div>
             </div>
           </div>
-
-          {/* Horizontal DOM Widget - Below Chart */}
-          {!isFullscreen && (
-            <div style={{ 
-              padding: '8px 0',
-              background: tradePageChartTheme === 'dark' ? '#0a0a0a' : '#ffffff',
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'center',
-              borderTop: `1px solid ${tradePageChartTheme === 'dark' ? '#1f2937' : '#e5e7eb'}`,
-              flexShrink: 0
-            }}>
-              <HorizontalDOM
-                accountId={accountId}
-                symbol={tradePageSymbol}
-                theme={tradePageChartTheme}
-                compact={false}
-              />
-            </div>
-          )}
         </div>
 
         <div className="sidebar">

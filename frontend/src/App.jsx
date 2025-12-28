@@ -18,7 +18,6 @@ import History from './components/History'
 import Messages from './components/Messages'
 import TradingControls from './components/TradingControls'
 import Alerts from './components/Alerts'
-import AIMessageTop from './components/AIMessageTop'
 import TradingNews from './components/TradingNews'
 import PriceTicker from './components/PriceTicker'
 import OAuthCallback from './components/OAuthCallback'
@@ -512,16 +511,13 @@ function MainApp() {
   return (
     <div className="app">
       {/* Price Ticker */}
-      <PriceTicker 
-        accountId={currentAccount?.id} 
+      <PriceTicker
+        accountId={currentAccount?.id}
         userQuotes={userQuotes}
         tickerSettings={tickerSettings}
       />
-      
-      {currentAccount && (
-        <AIMessageTop accountId={currentAccount.id} activeTab={activeTab} tickerSettings={tickerSettings} />
-      )}
-      <Header 
+
+      <Header
         currentAccount={currentAccount}
         accounts={accounts}
         onAccountChange={(acc) => setCurrentAccount(typeof acc === 'string' ? accounts.find(a => a.id === acc) : acc)}
@@ -532,6 +528,7 @@ function MainApp() {
         isRefreshing={isRefreshing}
         onLogout={handleLogout}
       />
+
       
       {/* Home page - show trading news */}
       {activeTab === 'Home' && (

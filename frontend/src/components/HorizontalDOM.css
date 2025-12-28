@@ -6,10 +6,13 @@
   background: transparent;
   font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
   position: relative;
-  height: 50px;
+  height: 40px; /* Reduced height for top placement */
   max-width: 500px;
   margin: 0 auto;
   gap: 0;
+  border-radius: 4px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  overflow: hidden;
 }
 
 .horizontal-dom.light {
@@ -17,7 +20,7 @@
 }
 
 .horizontal-dom.compact {
-  height: 45px;
+  height: 35px;
   max-width: 450px;
 }
 
@@ -62,16 +65,16 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 4px 12px;
-  gap: 2px;
+  padding: 3px 8px; /* Reduced padding for compactness */
+  gap: 1px;
 }
 
 .dom-text {
-  font-size: 9px;
+  font-size: 8px; /* Smaller text for top placement */
   font-weight: 600;
   color: #999;
   text-transform: uppercase;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.2px;
 }
 
 .demand-section .dom-text {
@@ -79,7 +82,7 @@
 }
 
 .dom-value {
-  font-size: 16px;
+  font-size: 14px; /* Smaller font for compactness */
   font-weight: 700;
   color: #fff;
 }
@@ -91,19 +94,19 @@
 
 /* Compact mode */
 .horizontal-dom.compact .dom-label {
-  font-size: 10px;
+  font-size: 9px;
 }
 
 .horizontal-dom.compact .dom-text {
-  font-size: 8px;
+  font-size: 7px;
 }
 
 .horizontal-dom.compact .dom-value {
-  font-size: 14px;
+  font-size: 12px;
 }
 
 .horizontal-dom.compact .dom-content {
-  padding: 3px 10px;
+  padding: 2px 6px;
 }
 
 /* Connection Status */

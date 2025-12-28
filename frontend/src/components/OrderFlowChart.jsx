@@ -245,7 +245,8 @@ function OrderFlowChart({ accountId, symbol = 'XAUUSD', theme = 'dark' }) {
         priceRange = globalHigh - globalLow
       }
 
-      const chartTop = 40
+      const deltaBarHeight = 30
+      const chartTop = deltaBarHeight + 15  // Make room for delta bar at top
       const chartHeight = height - 60
       const priceToY = (price) => chartTop + ((globalHigh - price) / priceRange) * chartHeight
 
@@ -357,26 +358,26 @@ function OrderFlowChart({ accountId, symbol = 'XAUUSD', theme = 'dark' }) {
         }
       })
 
-      // Draw delta bar at bottom (like professional footprint charts)
-      const deltaBarHeight = 30
-      const deltaBarTop = height - deltaBarHeight - 5
-      
+      // Draw delta bar at top (moved from bottom to top for better visibility)
+      const deltaBarTop = 5  // Positioned at the top instead of bottom
+
+      // Draw delta bar at top (like professional footprint charts)
       visibleMinutes.forEach((minute, i) => {
         const xPos = 10 + i * candleWidth
         const buyVol = minute.buy_volume || 0
         const sellVol = minute.sell_volume || 0
         const delta = buyVol - sellVol
-        
+
         // Calculate bar width based on delta magnitude
         const barWidth = Math.abs(delta) / maxDelta * (candleWidth - 10)
         const isDeltaPositive = delta > 0
-        
+
         // Draw delta bar
         ctx.fillStyle = isDeltaPositive ? currentTheme.buyColor : currentTheme.sellColor
         if (barWidth > 0) {
           ctx.fillRect(xPos + 5, deltaBarTop, barWidth, deltaBarHeight - 5)
         }
-        
+
         // Draw delta number
         ctx.fillStyle = currentTheme.textColor
         ctx.font = '9px monospace'
@@ -384,13 +385,13 @@ function OrderFlowChart({ accountId, symbol = 'XAUUSD', theme = 'dark' }) {
         const textWidth = ctx.measureText(deltaText).width
         ctx.fillText(deltaText, xPos + (candleWidth - textWidth) / 2, deltaBarTop + 15)
       })
-      
+
       // Draw delta bar separator line
       ctx.strokeStyle = currentTheme.gridColor
       ctx.lineWidth = 1
       ctx.beginPath()
-      ctx.moveTo(0, deltaBarTop - 2)
-      ctx.lineTo(width - 65, deltaBarTop - 2)
+      ctx.moveTo(0, deltaBarTop + deltaBarHeight + 2)
+      ctx.lineTo(width - 65, deltaBarTop + deltaBarHeight + 2)
       ctx.stroke()
 
       ctx.restore()

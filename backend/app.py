@@ -2105,7 +2105,32 @@ def api_delete_account(account_id: str, user=Depends(authenticate)):
                 if not is_admin and account_user_id != user_id:
                     raise HTTPException(status_code=403, detail="You don't have permission to delete this account")
 
-                # Delete the account (CASCADE will handle related records)
+                # Delete related records from bot schema that don't have FK constraints
+                cur.execute("""
+                    DELETE FROM bot.trades WHERE account_id = %s
+                """, (account_id,))
+
+                cur.execute("""
+                    DELETE FROM bot.bot_config WHERE account_id = %s
+                """, (account_id,))
+
+                cur.execute("""
+                    DELETE FROM bot.bot_decision_log WHERE account_id = %s
+                """, (account_id,))
+
+                cur.execute("""
+                    DELETE FROM bot.bot_performance_log WHERE account_id = %s
+                """, (account_id,))
+
+                cur.execute("""
+                    DELETE FROM bot.logs WHERE account_id = %s
+                """, (account_id,))
+
+                cur.execute("""
+                    DELETE FROM bot.signals WHERE account_id = %s
+                """, (account_id,))
+
+                # Delete the account (CASCADE will handle related records in trade_control schema)
                 cur.execute("""
                     DELETE FROM trade_control.accounts WHERE id = %s
                 """, (account_id,))
